@@ -87,5 +87,20 @@ fn adds_sets_carry_and_zero() {
 Hardware behaviour that needs the whole console is covered by test ROMs we
 build ourselves (`tools/testroms/`, clang + ld.lld, sources in C). The ROMs
 go in `tests/roms/`; never commit commercial software. Cartridge tests build
-synthetic images in code (`nds_cart::testing`-style builders), never with
+synthetic images in code (see `crates/system/tests/boot.rs`), never with
 Nintendo's logo bytes.
+
+To add one:
+
+1. Write `tools/testroms/src/<name>9.c` (and `<name>7.c` if the ARM7 has a
+   part; otherwise it idles). `nds.h` has the registers, SWI wrappers and
+   the results mailbox.
+2. Store results in `RESULT9(n)` / `RESULT7(n)` (main RAM `0x0230_0000` /
+   `0x0230_0100`) and finish with `RESULT9(0) = DONE_MAGIC`.
+3. Run `tools/testroms/build.sh` and commit the source and the `.nds`.
+4. Add a test to `crates/system/tests/roms.rs` with
+   `run_to_completion("<name>", frames)` and assert on the results.
+
+Small CPU-level programs for `Nds` (not worth a C file) can be assembled
+with `llvm-mc -filetype=obj` + `llvm-objcopy -O binary` and embedded as
+words with the source in comments, as `VBLANK9` in `tests/boot.rs` is.
