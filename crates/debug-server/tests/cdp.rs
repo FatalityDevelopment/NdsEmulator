@@ -1,0 +1,327 @@
+//! The debug server end to end: a session running `tests/roms/systest.nds`
+//! on its own thread, driven by a gRPC client over loopback.
+
+use std::{
+    net::SocketAddr,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::JoinHandle,
+    time::Duration,
+};
+
+use nds_debug_server::{
+    Session,
+    proto::{
+        self as cdp, breakpoints_client::BreakpointsClient, code_client::CodeClient,
+        execution_client::ExecutionClient, input_client::InputClient, media_client::MediaClient,
+        memory_client::MemoryClient, registers_client::RegistersClient,
+        session_client::SessionClient, target_client::TargetClient,
+    },
+};
+use tokio_stream::StreamExt;
+use tonic::transport::Channel;
+
+struct Running {
+    addr: SocketAddr,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            thread.join().unwrap();
+        }
+    }
+}
+
+/// Starts a session on a free loopback port with systest loaded, running
+/// frames until dropped.
+fn start() -> Running {
+    let mut session = Session::start("127.0.0.1:0".parse().unwrap()).unwrap();
+    let rom = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/roms/systest.nds");
+    session.machine.load(rom).unwrap();
+    let addr = session.server.local_addr();
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&stop);
+    let thread = std::thread::spawn(move || {
+        while !flag.load(Ordering::Relaxed) {
+            session.run_frame(&flag);
+            // Roughly real time, so the test sees running frames.
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+    Running { addr, stop, thread: Some(thread) }
+}
+
+async fn channel(addr: SocketAddr) -> Channel {
+    Channel::from_shared(format!("http://{addr}")).unwrap().connect().await.unwrap()
+}
+
+#[tokio::test]
+async fn a_client_drives_the_console() {
+    let running = start();
+    let channel = channel(running.addr).await;
+    let mut target = TargetClient::new(channel.clone());
+    let mut session = SessionClient::new(channel.clone());
+    let mut execution = ExecutionClient::new(channel.clone());
+    let mut breakpoints = BreakpointsClient::new(channel.clone());
+    let mut memory = MemoryClient::new(channel.clone());
+    let mut registers = RegistersClient::new(channel.clone());
+    let mut code = CodeClient::new(channel.clone());
+
+    let hello = target
+        .hello(cdp::HelloRequest { client: "test".into(), protocol_versions: vec!["1.0".into()] })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        (hello.protocol_version.as_str(), hello.emulator_name.as_str()),
+        ("1.0", "NdsEmulator")
+    );
+    assert!(hello.services.contains(&"consoledbg.v1.Memory".to_string()));
+
+    let description = target.describe(cdp::DescribeRequest {}).await.unwrap().into_inner();
+    assert_eq!(description.system.unwrap().id, "nds");
+    assert_eq!(description.game.unwrap().serial, "NDST");
+    let cpus: Vec<_> = description.cpus.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(cpus, ["arm9", "arm7"]);
+    assert_eq!(description.screens.len(), 2);
+    let cart = description.spaces.iter().find(|s| s.id == "cart-rom").unwrap();
+    assert!(cart.size > 0);
+
+    let mut events = session.events(cdp::EventsRequest { after: 0 }).await.unwrap().into_inner();
+
+    // A breakpoint on the ARM9's IRQ vector stops the running console.
+    let set = breakpoints
+        .set(cdp::SetBreakpointRequest {
+            breakpoint: Some(cdp::Breakpoint {
+                kind: cdp::BreakpointKind::Execute.into(),
+                cpu: "arm9".into(),
+                address: Some(cdp::Address { space: "arm9".into(), address: 0xFFFF_0018 }),
+                enabled: true,
+                ..Default::default()
+            }),
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .breakpoint
+        .unwrap();
+    let paused = loop {
+        let event = tokio::time::timeout(Duration::from_secs(10), events.next())
+            .await
+            .expect("no event")
+            .unwrap()
+            .unwrap();
+        if let Some(cdp::event::Kind::Paused(pause)) = event.kind {
+            break pause;
+        }
+    };
+    assert_eq!(paused.reason, cdp::PauseReason::Breakpoint as i32);
+    assert_eq!(paused.breakpoint_id, Some(set.id));
+    assert_eq!(paused.pcs["arm9"], 0xFFFF_0018);
+
+    let status = session.status(cdp::StatusRequest {}).await.unwrap().into_inner();
+    assert_eq!(status.state, cdp::RunState::Paused as i32);
+
+    // Registers and disassembly where it stopped.
+    let read = registers
+        .read(cdp::ReadRegistersRequest { cpu: "arm9".into(), groups: vec!["gpr".into()] })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(read.values["pc"].u64, Some(0xFFFF_0018));
+    assert_eq!(read.isa, "arm-v5te");
+    let listing = code
+        .disassemble(cdp::DisassembleRequest {
+            cpu: "arm9".into(),
+            count: 2,
+            before: 1,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let addresses: Vec<_> = listing.instructions.iter().map(|i| i.address).collect();
+    assert_eq!(addresses, [0xFFFF_0014, 0xFFFF_0018, 0xFFFF_001C]);
+
+    // Step into the IRQ code.
+    breakpoints.remove(cdp::RemoveBreakpointRequest { id: set.id }).await.unwrap();
+    let step = execution
+        .step(cdp::StepRequest { cpu: "arm9".into(), kind: cdp::StepKind::Into.into(), count: 1 })
+        .await
+        .unwrap()
+        .into_inner()
+        .pause
+        .unwrap();
+    assert_eq!(step.reason, cdp::PauseReason::Step as i32);
+    assert_ne!(step.pcs["arm9"], 0xFFFF_0018);
+
+    // Memory: write main RAM through one space, read it through another.
+    memory
+        .write(cdp::WriteMemoryRequest {
+            address: Some(cdp::Address { space: "main-ram".into(), address: 0x3F_0000 }),
+            data: vec![1, 2, 3, 4],
+        })
+        .await
+        .unwrap();
+    let read = memory
+        .read(cdp::ReadMemoryRequest {
+            range: Some(cdp::AddressRange {
+                space: "arm7".into(),
+                address: 0x023F_0000,
+                length: 4,
+            }),
+            peek: true,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(read.data, [1, 2, 3, 4]);
+    assert!(
+        memory
+            .read(cdp::ReadMemoryRequest {
+                range: Some(cdp::AddressRange { space: "nope".into(), address: 0, length: 1 }),
+                peek: true,
+            })
+            .await
+            .is_err()
+    );
+
+    // Two frames, then running again.
+    let advanced =
+        execution.frame_advance(cdp::FrameAdvanceRequest { count: 2 }).await.unwrap().into_inner();
+    assert_eq!(advanced.pause.unwrap().reason, cdp::PauseReason::FrameAdvance as i32);
+    execution.resume(cdp::ResumeRequest {}).await.unwrap();
+    let status = session.status(cdp::StatusRequest {}).await.unwrap().into_inner();
+    assert_eq!(status.state, cdp::RunState::Running as i32);
+    assert!(status.game_loaded);
+}
+
+#[tokio::test]
+async fn frames_screenshots_and_input() {
+    let running = start();
+    let channel = channel(running.addr).await;
+    let mut media = MediaClient::new(channel.clone());
+    let mut input = InputClient::new(channel.clone());
+
+    let mut frames = media
+        .frames(cdp::FramesRequest { format: cdp::ImageFormat::Rgba8.into(), ..Default::default() })
+        .await
+        .unwrap()
+        .into_inner();
+    let mut screens = Vec::new();
+    while screens.len() < 4 {
+        let frame = tokio::time::timeout(Duration::from_secs(10), frames.next())
+            .await
+            .expect("no frame")
+            .unwrap()
+            .unwrap();
+        assert_eq!((frame.width, frame.height, frame.data.len()), (256, 192, 256 * 192 * 4));
+        screens.push(frame.screen);
+    }
+    assert_eq!(screens[..2], ["top", "bottom"]);
+
+    let png = media
+        .screenshot(cdp::ScreenshotRequest {
+            screen: String::new(),
+            format: cdp::ImageFormat::Png.into(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!((png.width, png.height, &png.data[1..4]), (256, 384, &b"PNG"[..]));
+    assert!(
+        media
+            .screenshot(cdp::ScreenshotRequest { screen: "side".into(), format: 0 })
+            .await
+            .is_err()
+    );
+
+    input
+        .set(cdp::SetInputRequest {
+            port: "builtin".into(),
+            controls: [("a".to_string(), 1.0)].into(),
+            frames: 2,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let wrong = input
+        .set(cdp::SetInputRequest {
+            controls: [("cross".to_string(), 1.0)].into(),
+            ..Default::default()
+        })
+        .await;
+    assert_eq!(wrong.unwrap_err().code(), tonic::Code::InvalidArgument);
+    input.release(cdp::ReleaseInputRequest { port: String::new() }).await.unwrap();
+}
+
+#[tokio::test]
+async fn watchpoints_report_the_access() {
+    let running = start();
+    let channel = channel(running.addr).await;
+    let mut session = SessionClient::new(channel.clone());
+    let mut breakpoints = BreakpointsClient::new(channel.clone());
+    let mut execution = ExecutionClient::new(channel.clone());
+    let mut events = session.events(cdp::EventsRequest { after: 0 }).await.unwrap().into_inner();
+
+    // Either CPU writing main RAM stops the console.
+    let set = breakpoints
+        .set(cdp::SetBreakpointRequest {
+            breakpoint: Some(cdp::Breakpoint {
+                kind: cdp::BreakpointKind::Write.into(),
+                address: Some(cdp::Address { space: "main-ram".into(), address: 0 }),
+                length: 0x40_0000,
+                enabled: true,
+                ..Default::default()
+            }),
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .breakpoint
+        .unwrap();
+    assert_eq!(set.kind, cdp::BreakpointKind::Write as i32);
+    assert_eq!((set.cpu.as_str(), set.address.as_ref().unwrap().address), ("", 0x0200_0000));
+    let paused = loop {
+        let event = tokio::time::timeout(Duration::from_secs(10), events.next())
+            .await
+            .expect("no event")
+            .unwrap()
+            .unwrap();
+        if let Some(cdp::event::Kind::Paused(pause)) = event.kind {
+            break pause;
+        }
+    };
+    assert_eq!(paused.reason, cdp::PauseReason::Watchpoint as i32);
+    assert_eq!(paused.breakpoint_id, Some(set.id));
+    let access = paused.access.unwrap();
+    assert!(access.write);
+    assert_eq!(paused.cpu, access.cpu);
+    let address = access.address.unwrap().address;
+    assert_eq!(address >> 24, 0x02, "{address:#x}");
+    assert_eq!(access.value.unwrap().bytes.len(), access.length as usize);
+
+    // A watchpoint needs a length, and either CPU's only on shared addresses.
+    let bad = |length, cpu: &str, space: &str| cdp::SetBreakpointRequest {
+        breakpoint: Some(cdp::Breakpoint {
+            kind: cdp::BreakpointKind::Read.into(),
+            cpu: cpu.into(),
+            address: Some(cdp::Address { space: space.into(), address: 0 }),
+            length,
+            ..Default::default()
+        }),
+    };
+    for request in [bad(0, "arm9", "main-ram"), bad(4, "", "dtcm")] {
+        let error = breakpoints.set(request).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::InvalidArgument);
+    }
+    breakpoints.remove(cdp::RemoveBreakpointRequest { id: set.id }).await.unwrap();
+    execution.resume(cdp::ResumeRequest {}).await.unwrap();
+}
