@@ -321,6 +321,24 @@ impl Hardware {
 
     // ── Events ──────────────────────────────────────────────────────────
 
+    /// Moves the clock on by `cycles` with the CPUs stopped, handling the
+    /// events that fall due (for tests and tools that drive the hardware
+    /// directly).
+    pub fn advance(&mut self, cycles: u64) {
+        let end = self.scheduler.now() + cycles;
+        loop {
+            // Event by event, so those an event schedules can fall due too.
+            let next = self.scheduler.next_time().min(end);
+            self.scheduler.set_now(next);
+            while let Some((time, event)) = self.scheduler.pop_due(next) {
+                self.handle_event(event, time);
+            }
+            if next == end {
+                break;
+            }
+        }
+    }
+
     /// Handles a scheduler event due at `time`.
     pub(crate) fn handle_event(&mut self, event: Event, time: u64) {
         match event {
@@ -353,6 +371,10 @@ impl Hardware {
                         }
                         self.trigger_dma(cpu, Timing::VBlank);
                     }
+                } else if self.lcd.vcount == RENDER_LINE {
+                    // POWCNT1 bits 2 and 3 power the rendering and geometry
+                    // engines.
+                    self.gpu3d.render(&self.vram, self.powcnt1 & 0xC == 0xC);
                 }
                 self.check_gxfifo_irq();
                 for cpu in [ARM9, ARM7] {
@@ -371,6 +393,10 @@ impl Hardware {
             Event::Timer7(n) => {
                 let bits = self.timers[ARM7].overflow(n.into(), time, &mut self.scheduler);
                 self.irq[ARM7].request(bits);
+            }
+            Event::CartWord => {
+                self.slot.word_ready();
+                self.run_cartridge_dma();
             }
             Event::Sound => {
                 self.sync_sound(time);
@@ -545,9 +571,13 @@ impl Hardware {
 
     fn read_card_data(&mut self) -> u32 {
         let (value, done) = self.slot.read_data();
-        if done && self.slot.spi_control & (1 << 14) != 0 {
-            let owner = self.slot_owner();
-            self.irq[owner].request(1 << 19);
+        if done {
+            if self.slot.spi_control & (1 << 14) != 0 {
+                let owner = self.slot_owner();
+                self.irq[owner].request(1 << 19);
+            }
+        } else if self.scheduler.time_of(Event::CartWord).is_none() {
+            self.scheduler.schedule_in(Event::CartWord, self.slot.word_delay());
         }
         value
     }
@@ -976,9 +1006,9 @@ impl Hardware {
             }
             0x0400_01A4 => {
                 let control = merge(self.slot.rom_control, value, mask);
-                self.slot.set_rom_control(control);
-                if control & (1 << 31) != 0 {
-                    self.run_cartridge_dma();
+                match self.slot.set_rom_control(control) {
+                    Some(delay) => self.scheduler.schedule_in(Event::CartWord, delay),
+                    None => self.scheduler.cancel(Event::CartWord),
                 }
             }
             0x0400_01A8 | 0x0400_01AC => {
