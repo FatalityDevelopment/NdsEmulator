@@ -1,0 +1,21 @@
+# Roadmap
+
+| Area | Status | Notes |
+|---|---|---|
+| Workspace, CI, rules, skills | ✅ Done | Same rules as Ps2Emulator |
+| Cartridge image (header, CRC16, NitroFS) | ✅ Done | `nds info --files` |
+| ARM interpreter, ARM state | ⏳ | Next |
+| Thumb state | ⏳ | |
+| CP15, TCMs | ⏳ | |
+| Disassembler / assembler | ⏳ | Needed by the debugger |
+| System: buses, scheduler, IRQ, timers, DMA, IPC, maths | ⏳ | |
+| Direct boot + HLE BIOS | ⏳ | First milestone that runs homebrew |
+| Test ROM toolchain (`tools/testroms`) | ⏳ | clang + ld.lld, as in PX86-NintendoDS |
+| 2D engines, LCD timing | ⏳ | |
+| Debugger engine + gRPC debug server | ⏳ | For Code Designer Studio, see `codedesigner-plugin.md` |
+| Window frontend, input, touch | ⏳ | |
+| Cartridge protocol, saves | ⏳ | |
+| 3D engine | ⏳ | |
+| SPU | ⏳ | |
+| Wifi | ⏳ | |
+| JIT | ⏳ | Only after the interpreter is complete; needs the owner's `unsafe` approval |

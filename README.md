@@ -1,3 +1,50 @@
 # NdsEmulator
 
 A Nintendo DS emulator written in Rust.
+
+## Status
+
+Early: the workspace, its rules and tooling are in place, cartridge images
+can be read, and the ARM CPU core is next. See
+[docs/roadmap.md](docs/roadmap.md) for what is done and what is next, and
+[docs/architecture.md](docs/architecture.md) for how the crates map onto the
+hardware.
+
+| Component | State |
+|---|---|
+| Cartridge image | Header (title, codes, binaries, tables), CRC16 checks, NitroFS listing |
+| ARM CPU | Next |
+| Everything else | Planned |
+
+## Building
+
+Requires a stable Rust toolchain (1.85+).
+
+```sh
+cargo build --release
+cargo test --workspace
+```
+
+## Usage
+
+```sh
+nds info <game.nds> [--files]    # print the cartridge header (and NitroFS files)
+```
+
+(`cargo run --release -p nds -- <args>` during development.)
+
+## Code Designer Studio
+
+The emulator will expose an opt-in gRPC debug server, like Ps2Emulator's,
+and Code Designer Studio gets a DS feature on top of it: see
+[docs/codedesigner-plugin.md](docs/codedesigner-plugin.md).
+
+## Legal
+
+No BIOS, firmware or game is included or needed for the tests. The
+emulator boots games directly with its own HLE BIOS; real dumps are
+optional and must come from your own console.
+
+## Licence
+
+GPL-3.0-or-later, see [LICENSE](LICENSE).
