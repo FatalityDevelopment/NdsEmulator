@@ -24,6 +24,13 @@ pub(crate) enum Command {
         /// How many instructions.
         count: usize,
     },
+    /// Direct-boot a game and run it headless.
+    Run {
+        /// The `.nds` image.
+        rom: String,
+        /// How many frames.
+        frames: u64,
+    },
 }
 
 /// The usage text.
@@ -33,6 +40,8 @@ usage:
   nds disasm <game.nds> [--arm7] [--thumb] [--count N]
                                   disassemble the ARM9 (or ARM7) binary from its
                                   entry point (default 32 instructions)
+  nds run <game.nds> [--frames N] direct-boot the game and run N frames headless
+                                  (default 60), then print both CPUs' state
   nds help                        this text";
 
 /// Parses the arguments after the program name.
@@ -73,6 +82,23 @@ pub(crate) fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, S
             let rom = rom.ok_or("disasm needs a ROM image")?;
             Ok(Command::Disasm { rom, arm7, thumb, count })
         }
+        "run" => {
+            let mut rom = None;
+            let mut frames = 60;
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--frames" => {
+                        let value = args.next().ok_or("--frames needs a number")?;
+                        frames = value.parse().map_err(|_| format!("bad frame count {value}"))?;
+                    }
+                    flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
+                    _ if rom.is_some() => return Err(format!("unexpected argument {arg}")),
+                    _ => rom = Some(arg),
+                }
+            }
+            let rom = rom.ok_or("run needs a ROM image")?;
+            Ok(Command::Run { rom, frames })
+        }
         other => Err(format!("unknown command {other}")),
     }
 }
@@ -106,6 +132,19 @@ mod tests {
             Ok(Command::Disasm { rom: "game.nds".into(), arm7: true, thumb: true, count: 8 })
         );
         assert!(parse_str("disasm game.nds --count").is_err());
+    }
+
+    #[test]
+    fn parses_run() {
+        assert_eq!(
+            parse_str("run game.nds --frames 600"),
+            Ok(Command::Run { rom: "game.nds".into(), frames: 600 })
+        );
+        assert_eq!(
+            parse_str("run game.nds"),
+            Ok(Command::Run { rom: "game.nds".into(), frames: 60 })
+        );
+        assert!(parse_str("run --frames 5").is_err());
     }
 
     #[test]
