@@ -239,10 +239,9 @@ impl Cdp {
         let frames = request.frames;
         self.host
             .call(move |m| {
-                m.input.buttons = pressed;
-                m.input.pen = pen;
-                m.input.frames = frames;
-                m.nds.set_buttons(pressed);
+                m.input.set(pressed, pen, frames);
+                let (buttons, pen) = m.input.effective();
+                m.nds.set_buttons(buttons);
                 m.nds.set_touch(pen);
             })
             .await
