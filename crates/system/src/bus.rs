@@ -1,0 +1,918 @@
+//! The console's memory and devices, and the two CPUs' views of them.
+//!
+//! ARM9 map:
+//!
+//! | Address | Memory |
+//! |---|---|
+//! | `0x0000_0000` | ITCM, 32 KiB mirrored up to CP15's ITCM size (when enabled) |
+//! | DTCM base | DTCM, 16 KiB mirrored over CP15's DTCM size (when enabled) |
+//! | `0x0200_0000` | Main RAM, 4 MiB mirrored over `0x02xx_xxxx` |
+//! | `0x0300_0000` | Shared WRAM as WRAMCNT gives it to the ARM9 |
+//! | `0x0400_0000` | I/O |
+//! | `0x0500_0000` | Palettes, 2 KiB mirrored |
+//! | `0x0600_0000` | VRAM (see [`Vram`]) |
+//! | `0x0700_0000` | OAM, 2 KiB mirrored |
+//! | `0x0800_0000` | GBA slot: no cartridge, reads 0xFF |
+//! | `0xFFFF_0000` | BIOS |
+//!
+//! ARM7 map: BIOS (16 KiB) at 0, main RAM, shared WRAM at `0x0300_0000`
+//! (ARM7 WRAM when WRAMCNT gives it none), ARM7 WRAM (64 KiB) mirrored over
+//! `0x0380_0000`–`0x03FF_FFFF`, I/O, VRAM banks C/D at `0x0600_0000`, the
+//! GBA slot.
+//!
+//! WRAMCNT (`0x0400_0247`, ARM9; the ARM7 reads it as WRAMSTAT at
+//! `0x0400_0241`): 0 = all 32 KiB to the ARM9, 1 = second half to the ARM9
+//! and first half to the ARM7, 2 = the reverse, 3 = all to the ARM7.
+//!
+//! The ARM9 ignores byte writes to palettes, VRAM and OAM. DMA cannot see
+//! the TCMs.
+//!
+//! Reference: GBATEK "DS Memory Maps", "DS Memory Control - WRAM",
+//! "DS I/O Maps".
+
+use nds_arm::{Bus, Cp15};
+
+use crate::{
+    cart::Slot,
+    dma::{Dma, Timing},
+    ipc::Ipc,
+    irq::{Irq, source},
+    lcd::{self, Lcd},
+    math::Maths,
+    memory::{self, read16, read32, write16, write32},
+    scheduler::{Event, Scheduler},
+    timers::Timers,
+    vram::Vram,
+};
+
+/// Main RAM size.
+pub const MAIN_RAM_SIZE: usize = 4 << 20;
+/// Size of the ARM9 BIOS image.
+pub const BIOS9_SIZE: usize = 0x1000;
+/// Size of the ARM7 BIOS image.
+pub const BIOS7_SIZE: usize = 0x4000;
+
+/// Index of the ARM9 in per-CPU arrays.
+pub const ARM9: usize = 0;
+/// Index of the ARM7 in per-CPU arrays.
+pub const ARM7: usize = 1;
+
+/// Where the ITCM and DTCM are visible.
+#[derive(Clone, Copy, Debug, Default)]
+struct TcmMap {
+    /// Reads below this address go to the ITCM (0: none).
+    itcm_read_end: u32,
+    /// Writes below this address go to the ITCM.
+    itcm_write_end: u32,
+    dtcm_base: u32,
+    dtcm_size: u32,
+    dtcm_read: bool,
+    dtcm_write: bool,
+}
+
+/// Loads `N` bytes, little-endian.
+#[inline]
+fn load<const N: usize>(mem: &[u8], offset: usize) -> u32 {
+    match N {
+        1 => u32::from(mem[offset]),
+        2 => u32::from(read16(mem, offset)),
+        _ => read32(mem, offset),
+    }
+}
+
+/// Stores `N` bytes, little-endian.
+#[inline]
+fn store<const N: usize>(mem: &mut [u8], offset: usize, value: u32) {
+    match N {
+        1 => mem[offset] = value as u8,
+        2 => write16(mem, offset, value as u16),
+        _ => write32(mem, offset, value),
+    }
+}
+
+/// The byte lanes an `N`-byte access at `addr` covers in its word.
+#[inline]
+fn lanes<const N: usize>(addr: u32) -> u32 {
+    let width = match N {
+        1 => 0xFF,
+        2 => 0xFFFF,
+        _ => 0xFFFF_FFFF,
+    };
+    width << ((addr & 3) * 8)
+}
+
+#[inline]
+fn merge(old: u32, value: u32, mask: u32) -> u32 {
+    (old & !mask) | (value & mask)
+}
+
+#[inline]
+fn merge16(old: u16, value: u32, mask: u32) -> u16 {
+    merge(u32::from(old), value, mask) as u16
+}
+
+/// Everything but the CPUs.
+pub struct Hardware {
+    /// Main RAM.
+    pub main_ram: Box<[u8]>,
+    /// The 32 KiB of shared WRAM.
+    pub shared_wram: Box<[u8]>,
+    /// The ARM7's 64 KiB of WRAM.
+    pub arm7_wram: Box<[u8]>,
+    /// The ARM9's 32 KiB instruction TCM.
+    pub itcm: Box<[u8]>,
+    /// The ARM9's 16 KiB data TCM.
+    pub dtcm: Box<[u8]>,
+    /// The ARM9 BIOS.
+    pub bios9: Box<[u8]>,
+    /// The ARM7 BIOS.
+    pub bios7: Box<[u8]>,
+    /// Both engines' palettes (engine A at 0, B at 0x400).
+    pub palette: Box<[u8]>,
+    /// Both engines' OAM (engine A at 0, B at 0x400).
+    pub oam: Box<[u8]>,
+    /// VRAM.
+    pub vram: Vram,
+    /// The 2D engines' registers (`0x0400_0000`–`0x0400_006F` and
+    /// `0x0400_1000`–`0x0400_106F`) as written; the engines read them.
+    pub engine_regs: [[u8; 0x70]; 2],
+    /// The sound registers (`0x0400_0400`–`0x0400_051F`), stored until the
+    /// SPU exists.
+    pub sound_regs: Box<[u8]>,
+    /// The interrupt controllers.
+    pub irq: [Irq; 2],
+    /// The event scheduler.
+    pub scheduler: Scheduler,
+    /// The timers.
+    pub timers: [Timers; 2],
+    /// The DMA controllers.
+    pub dma: [Dma; 2],
+    /// IPC.
+    pub ipc: Ipc,
+    /// The ARM9's maths unit.
+    pub maths: Maths,
+    /// The cartridge slot.
+    pub slot: Slot,
+    /// LCD timing.
+    pub lcd: Lcd,
+    /// KEYINPUT: bits 0–9 A, B, Select, Start, Right, Left, Up, Down, R, L;
+    /// 0 = pressed.
+    pub keyinput: u16,
+    /// EXTKEYIN (ARM7): bit 0 X, 1 Y, 6 pen down (0 = touching), 7 hinge
+    /// closed.
+    pub extkeyin: u16,
+    keycnt: [u16; 2],
+    rcnt: u16,
+    exmemcnt: u16,
+    wramcnt: u8,
+    postflg: [u8; 2],
+    powcnt1: u16,
+    powcnt2: u16,
+    /// The ARM7 asked to halt through HALTCNT; the run loop applies it.
+    pub(crate) halt7: bool,
+    tcm: TcmMap,
+    /// A DMA transfer is running (it cannot see the TCMs).
+    dma_active: bool,
+    /// Shared WRAM as (offset, mask) for each CPU; `None` = not mapped.
+    wram_map: [Option<(usize, usize)>; 2],
+}
+
+impl Default for Hardware {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Hardware {
+    /// Powered-on hardware with zeroed memories and the BIOS stubs.
+    #[must_use]
+    pub fn new() -> Self {
+        let mut hw = Self {
+            main_ram: memory::zeroed(MAIN_RAM_SIZE),
+            shared_wram: memory::zeroed(0x8000),
+            arm7_wram: memory::zeroed(0x1_0000),
+            itcm: memory::zeroed(0x8000),
+            dtcm: memory::zeroed(0x4000),
+            bios9: crate::bios::arm9_stub(),
+            bios7: crate::bios::arm7_stub(),
+            palette: memory::zeroed(0x800),
+            oam: memory::zeroed(0x800),
+            vram: Vram::new(),
+            engine_regs: [[0; 0x70]; 2],
+            sound_regs: memory::zeroed(0x120),
+            irq: [Irq::default(), Irq::default()],
+            scheduler: Scheduler::new(),
+            timers: [Timers::new(false), Timers::new(true)],
+            dma: [Dma::new(false), Dma::new(true)],
+            ipc: Ipc::default(),
+            maths: Maths::default(),
+            slot: Slot::default(),
+            lcd: Lcd::default(),
+            keyinput: 0x03FF,
+            extkeyin: 0x007F,
+            keycnt: [0; 2],
+            rcnt: 0,
+            exmemcnt: 0,
+            wramcnt: 0,
+            postflg: [0; 2],
+            powcnt1: 0,
+            powcnt2: 0,
+            halt7: false,
+            tcm: TcmMap::default(),
+            dma_active: false,
+            wram_map: [None; 2],
+        };
+        hw.set_wramcnt(0);
+        hw.scheduler.schedule(Event::HBlank, lcd::HBLANK_START);
+        hw.scheduler.schedule(Event::LineEnd, lcd::LINE_CYCLES);
+        hw
+    }
+
+    /// Rebuilds the TCM mapping from CP15.
+    pub fn map_tcm(&mut self, cp15: &Cp15) {
+        let itcm_end = if cp15.itcm_enabled() { cp15.itcm_size() } else { 0 };
+        self.tcm = TcmMap {
+            itcm_read_end: if cp15.itcm_load_mode() { 0 } else { itcm_end },
+            itcm_write_end: itcm_end,
+            dtcm_base: cp15.dtcm_base(),
+            dtcm_size: cp15.dtcm_size(),
+            dtcm_read: cp15.dtcm_enabled() && !cp15.dtcm_load_mode(),
+            dtcm_write: cp15.dtcm_enabled(),
+        };
+    }
+
+    /// WRAMCNT.
+    #[must_use]
+    pub fn wramcnt(&self) -> u8 {
+        self.wramcnt
+    }
+
+    /// Writes WRAMCNT.
+    pub fn set_wramcnt(&mut self, value: u8) {
+        self.wramcnt = value & 3;
+        self.wram_map = match self.wramcnt {
+            0 => [Some((0, 0x7FFF)), None],
+            1 => [Some((0x4000, 0x3FFF)), Some((0, 0x3FFF))],
+            2 => [Some((0, 0x3FFF)), Some((0x4000, 0x3FFF))],
+            _ => [None, Some((0, 0x7FFF))],
+        };
+    }
+
+    /// POWCNT1.
+    #[must_use]
+    pub fn powcnt1(&self) -> u16 {
+        self.powcnt1
+    }
+
+    /// Sets the pressed keys: KEYINPUT bits 0–9 and EXTKEYIN bits 0–1 (X,
+    /// Y), active low as the hardware has them. Raises keypad IRQs.
+    pub fn set_keys(&mut self, keyinput: u16, extkeyin: u16) {
+        self.keyinput = keyinput & 0x03FF;
+        self.extkeyin = (self.extkeyin & !0x03) | (extkeyin & 0x03);
+        self.check_keypad_irq(ARM9);
+        self.check_keypad_irq(ARM7);
+    }
+
+    fn check_keypad_irq(&mut self, cpu: usize) {
+        let control = self.keycnt[cpu];
+        if control & (1 << 14) == 0 {
+            return;
+        }
+        let selected = control & 0x03FF;
+        let pressed = !self.keyinput & 0x03FF & selected;
+        let fire = if control & (1 << 15) != 0 { pressed == selected } else { pressed != 0 };
+        if fire {
+            self.irq[cpu].request(source::KEYPAD);
+        }
+    }
+
+    // ── Events ──────────────────────────────────────────────────────────
+
+    /// Handles a scheduler event due at `time`.
+    pub(crate) fn handle_event(&mut self, event: Event, time: u64) {
+        match event {
+            Event::HBlank => {
+                self.lcd.hblank = true;
+                for cpu in [ARM9, ARM7] {
+                    if self.lcd.dispstat[cpu] & (1 << 4) != 0 {
+                        self.irq[cpu].request(source::HBLANK);
+                    }
+                }
+                if self.lcd.vcount < lcd::VISIBLE_LINES {
+                    self.trigger_dma(ARM9, Timing::HBlank);
+                }
+                self.scheduler.schedule(Event::HBlank, time + lcd::LINE_CYCLES);
+            }
+            Event::LineEnd => {
+                self.lcd.hblank = false;
+                self.lcd.vcount = (self.lcd.vcount + 1) % lcd::LINES;
+                if self.lcd.vcount == lcd::VISIBLE_LINES {
+                    self.lcd.frames += 1;
+                    for cpu in [ARM9, ARM7] {
+                        if self.lcd.dispstat[cpu] & (1 << 3) != 0 {
+                            self.irq[cpu].request(source::VBLANK);
+                        }
+                        self.trigger_dma(cpu, Timing::VBlank);
+                    }
+                }
+                for cpu in [ARM9, ARM7] {
+                    if self.lcd.dispstat[cpu] & (1 << 5) != 0
+                        && self.lcd.vcount == self.lcd.vcount_setting(cpu)
+                    {
+                        self.irq[cpu].request(source::VCOUNT);
+                    }
+                }
+                self.scheduler.schedule(Event::LineEnd, time + lcd::LINE_CYCLES);
+            }
+            Event::Timer9(n) => {
+                let bits = self.timers[ARM9].overflow(n.into(), time, &mut self.scheduler);
+                self.irq[ARM9].request(bits);
+            }
+            Event::Timer7(n) => {
+                let bits = self.timers[ARM7].overflow(n.into(), time, &mut self.scheduler);
+                self.irq[ARM7].request(bits);
+            }
+        }
+    }
+
+    // ── DMA ─────────────────────────────────────────────────────────────
+
+    fn trigger_dma(&mut self, cpu: usize, timing: Timing) {
+        let waiting = self.dma[cpu].waiting_for(timing);
+        for n in 0..4 {
+            if waiting & (1 << n) != 0 {
+                self.run_dma(cpu, n);
+            }
+        }
+    }
+
+    /// Runs one start of channel `n` of CPU `cpu`.
+    fn run_dma(&mut self, cpu: usize, n: usize) {
+        let count = self.dma[cpu].count(n);
+        let channel = self.dma[cpu].channels[n];
+        let control = channel.control;
+        let wide = control & (1 << 26) != 0;
+        let unit = if wide { 4 } else { 2 };
+        let step = |ctrl: u32| -> u32 {
+            match ctrl & 3 {
+                0 | 3 => unit,
+                1 => unit.wrapping_neg(),
+                _ => 0,
+            }
+        };
+        let (src_step, dst_step) = (step(control >> 23), step(control >> 21));
+        let (mut src, mut dst) = (channel.src, channel.dst);
+        self.dma_active = true;
+        for _ in 0..count {
+            if wide {
+                let value = self.read_for::<4>(cpu, src & !3);
+                self.write_for::<4>(cpu, dst & !3, value);
+            } else {
+                let value = self.read_for::<2>(cpu, src & !1);
+                self.write_for::<2>(cpu, dst & !1, value);
+            }
+            src = src.wrapping_add(src_step);
+            dst = dst.wrapping_add(dst_step);
+        }
+        self.dma_active = false;
+        let timing = self.dma[cpu].timing(n);
+        let dest_mask = self.dma[cpu].dest_mask(n);
+        let ch = &mut self.dma[cpu].channels[n];
+        ch.src = src;
+        ch.dst = if (control >> 21) & 3 == 3 { ch.dest & dest_mask } else { dst };
+        if control & (1 << 25) == 0 || timing == Timing::Immediate {
+            ch.control &= !(1 << 31);
+        }
+        if control & (1 << 30) != 0 {
+            self.irq[cpu].request(source::dma(n));
+        }
+    }
+
+    /// Feeds the cartridge's ready words to the owner's cartridge DMA.
+    fn run_cartridge_dma(&mut self) {
+        let cpu = self.slot_owner();
+        // Each start moves the channel's count of words; stop when the card
+        // or the channel is done (bounded by the largest transfer).
+        for _ in 0..0x1000 {
+            if !self.slot.data_ready() {
+                break;
+            }
+            let waiting = self.dma[cpu].waiting_for(Timing::Cartridge);
+            let Some(n) = (0..4).find(|n| waiting & (1 << n) != 0) else { break };
+            self.run_dma(cpu, n);
+        }
+    }
+
+    /// Which CPU the DS slot belongs to (EXMEMCNT bit 11).
+    fn slot_owner(&self) -> usize {
+        if self.exmemcnt & (1 << 11) != 0 { ARM7 } else { ARM9 }
+    }
+
+    fn read_card_data(&mut self) -> u32 {
+        let (value, done) = self.slot.read_data();
+        if done && self.slot.spi_control & (1 << 14) != 0 {
+            let owner = self.slot_owner();
+            self.irq[owner].request(1 << 19);
+        }
+        value
+    }
+
+    // ── Memory access ───────────────────────────────────────────────────
+
+    #[inline]
+    fn read_for<const N: usize>(&mut self, cpu: usize, addr: u32) -> u32 {
+        if cpu == ARM9 { self.read9::<N>(addr) } else { self.read7::<N>(addr) }
+    }
+
+    #[inline]
+    fn write_for<const N: usize>(&mut self, cpu: usize, addr: u32, value: u32) {
+        if cpu == ARM9 { self.write9::<N>(addr, value) } else { self.write7::<N>(addr, value) }
+    }
+
+    /// An ARM9 read of `N` bytes from an aligned address.
+    #[inline]
+    pub fn read9<const N: usize>(&mut self, addr: u32) -> u32 {
+        if !self.dma_active {
+            if addr < self.tcm.itcm_read_end {
+                return load::<N>(&self.itcm, (addr & 0x7FFF) as usize);
+            }
+            let offset = addr.wrapping_sub(self.tcm.dtcm_base);
+            if self.tcm.dtcm_read && offset < self.tcm.dtcm_size {
+                return load::<N>(&self.dtcm, (offset & 0x3FFF) as usize);
+            }
+        }
+        match addr >> 24 {
+            0x02 => load::<N>(&self.main_ram, (addr & 0x3F_FFFF) as usize),
+            0x03 => match self.wram_map[ARM9] {
+                Some((base, mask)) => load::<N>(&self.shared_wram, base + (addr as usize & mask)),
+                None => 0,
+            },
+            0x04 => self.io_read::<N>(ARM9, addr),
+            0x05 => load::<N>(&self.palette, (addr & 0x7FF) as usize),
+            0x06 => match N {
+                1 => self.vram.cpu_read8(addr, false).into(),
+                2 => self.vram.cpu_read16(addr, false).into(),
+                _ => self.vram.cpu_read32(addr, false),
+            },
+            0x07 => load::<N>(&self.oam, (addr & 0x7FF) as usize),
+            0x08..=0x0A => lanes::<N>(0),
+            0xFF if addr >= 0xFFFF_0000 => load::<N>(&self.bios9, (addr & 0xFFF) as usize),
+            _ => 0,
+        }
+    }
+
+    /// An ARM9 write of `N` bytes to an aligned address.
+    #[inline]
+    pub fn write9<const N: usize>(&mut self, addr: u32, value: u32) {
+        if !self.dma_active {
+            if addr < self.tcm.itcm_write_end {
+                store::<N>(&mut self.itcm, (addr & 0x7FFF) as usize, value);
+                return;
+            }
+            let offset = addr.wrapping_sub(self.tcm.dtcm_base);
+            if self.tcm.dtcm_write && offset < self.tcm.dtcm_size {
+                store::<N>(&mut self.dtcm, (offset & 0x3FFF) as usize, value);
+                return;
+            }
+        }
+        match addr >> 24 {
+            0x02 => store::<N>(&mut self.main_ram, (addr & 0x3F_FFFF) as usize, value),
+            0x03 => {
+                if let Some((base, mask)) = self.wram_map[ARM9] {
+                    store::<N>(&mut self.shared_wram, base + (addr as usize & mask), value);
+                }
+            }
+            0x04 => self.io_write::<N>(ARM9, addr, value),
+            // Byte writes to palettes, VRAM and OAM are ignored.
+            0x05 if N > 1 => store::<N>(&mut self.palette, (addr & 0x7FF) as usize, value),
+            0x06 if N == 2 => self.vram.cpu_write16(addr, false, value as u16),
+            0x06 if N == 4 => self.vram.cpu_write32(addr, false, value),
+            0x07 if N > 1 => store::<N>(&mut self.oam, (addr & 0x7FF) as usize, value),
+            _ => {}
+        }
+    }
+
+    /// An ARM7 read of `N` bytes from an aligned address.
+    #[inline]
+    pub fn read7<const N: usize>(&mut self, addr: u32) -> u32 {
+        match addr >> 23 {
+            0x00 if addr < BIOS7_SIZE as u32 => load::<N>(&self.bios7, addr as usize),
+            0x04..=0x05 => load::<N>(&self.main_ram, (addr & 0x3F_FFFF) as usize),
+            0x06 => match self.wram_map[ARM7] {
+                Some((base, mask)) => load::<N>(&self.shared_wram, base + (addr as usize & mask)),
+                None => load::<N>(&self.arm7_wram, (addr & 0xFFFF) as usize),
+            },
+            0x07 => load::<N>(&self.arm7_wram, (addr & 0xFFFF) as usize),
+            0x08 => self.io_read::<N>(ARM7, addr),
+            0x0C..=0x0D => match N {
+                1 => self.vram.cpu_read8(addr, true).into(),
+                2 => self.vram.cpu_read16(addr, true).into(),
+                _ => self.vram.cpu_read32(addr, true),
+            },
+            0x10..=0x13 => lanes::<N>(0),
+            _ => 0,
+        }
+    }
+
+    /// An ARM7 write of `N` bytes to an aligned address.
+    #[inline]
+    pub fn write7<const N: usize>(&mut self, addr: u32, value: u32) {
+        match addr >> 23 {
+            0x04..=0x05 => store::<N>(&mut self.main_ram, (addr & 0x3F_FFFF) as usize, value),
+            0x06 => match self.wram_map[ARM7] {
+                Some((base, mask)) => {
+                    store::<N>(&mut self.shared_wram, base + (addr as usize & mask), value);
+                }
+                None => store::<N>(&mut self.arm7_wram, (addr & 0xFFFF) as usize, value),
+            },
+            0x07 => store::<N>(&mut self.arm7_wram, (addr & 0xFFFF) as usize, value),
+            0x08 => self.io_write::<N>(ARM7, addr, value),
+            0x0C..=0x0D => match N {
+                1 => self.vram.cpu_write8(addr, true, value as u8),
+                2 => self.vram.cpu_write16(addr, true, value as u16),
+                _ => self.vram.cpu_write32(addr, true, value),
+            },
+            _ => {}
+        }
+    }
+
+    // ── I/O ─────────────────────────────────────────────────────────────
+
+    fn io_read<const N: usize>(&mut self, cpu: usize, addr: u32) -> u32 {
+        let word = self.io_read32(cpu, addr & !3);
+        let value = word >> ((addr & 3) * 8);
+        match N {
+            1 => value & 0xFF,
+            2 => value & 0xFFFF,
+            _ => value,
+        }
+    }
+
+    fn io_write<const N: usize>(&mut self, cpu: usize, addr: u32, value: u32) {
+        let shift = (addr & 3) * 8;
+        self.io_write32(cpu, addr & !3, value << shift, lanes::<N>(addr));
+    }
+
+    /// Reads the I/O word at `addr` (word-aligned) as CPU `cpu`.
+    fn io_read32(&mut self, cpu: usize, addr: u32) -> u32 {
+        let arm9 = cpu == ARM9;
+        match addr {
+            0x0400_0004 => u32::from(self.lcd.status(cpu)) | u32::from(self.lcd.vcount) << 16,
+            0x0400_0000..=0x0400_006C if arm9 => {
+                read32(&self.engine_regs[0], (addr & 0x7F) as usize)
+            }
+            0x0400_1000..=0x0400_106C if arm9 => {
+                read32(&self.engine_regs[1], (addr & 0x7F) as usize)
+            }
+            0x0400_00B0..=0x0400_00DC => {
+                let (n, reg) = (((addr - 0x0400_00B0) / 12) as usize, (addr - 0x0400_00B0) % 12);
+                let ch = &self.dma[cpu].channels[n];
+                match reg {
+                    0 => ch.source,
+                    4 => ch.dest,
+                    _ => ch.control,
+                }
+            }
+            0x0400_00E0..=0x0400_00EC if arm9 => self.dma[ARM9].fill[((addr >> 2) & 3) as usize],
+            0x0400_0100..=0x0400_010C => {
+                let n = ((addr >> 2) & 3) as usize;
+                let now = self.scheduler.now();
+                let timers = &self.timers[cpu];
+                u32::from(timers.counter(n, now)) | u32::from(timers.control(n)) << 16
+            }
+            0x0400_0130 => u32::from(self.keyinput) | u32::from(self.keycnt[cpu]) << 16,
+            0x0400_0134 if !arm9 => u32::from(self.rcnt) | u32::from(self.extkeyin) << 16,
+            0x0400_0180 => self.ipc.sync(cpu).into(),
+            0x0400_0184 => self.ipc.control(cpu).into(),
+            0x0400_01A0 => u32::from(self.slot.spi_control) | 0xFF << 16,
+            0x0400_01A4 => self.slot.rom_control,
+            0x0400_01A8 => {
+                u32::from_le_bytes(self.slot.command[0..4].try_into().unwrap_or_default())
+            }
+            0x0400_01AC => {
+                u32::from_le_bytes(self.slot.command[4..8].try_into().unwrap_or_default())
+            }
+            0x0400_0204 => {
+                // One register: the ARM7 owns bits 0–6 (its GBA slot
+                // timing), the ARM9 the rest; bit 13 always reads 1.
+                u32::from(self.exmemcnt | 1 << 13)
+            }
+            0x0400_0208 => self.irq[cpu].ime,
+            0x0400_0210 => self.irq[cpu].ie,
+            0x0400_0214 => self.irq[cpu].flags,
+            0x0400_0240 if arm9 => u32::from_le_bytes([
+                self.vram.control(0),
+                self.vram.control(1),
+                self.vram.control(2),
+                self.vram.control(3),
+            ]),
+            0x0400_0244 if arm9 => u32::from_le_bytes([
+                self.vram.control(4),
+                self.vram.control(5),
+                self.vram.control(6),
+                self.wramcnt,
+            ]),
+            0x0400_0248 if arm9 => {
+                u32::from(self.vram.control(7)) | u32::from(self.vram.control(8)) << 8
+            }
+            0x0400_0240 => u32::from(self.vram.arm7_status()) | u32::from(self.wramcnt) << 8,
+            0x0400_0280 if arm9 => self.maths.div_control.into(),
+            0x0400_0290 if arm9 => self.maths.numerator as u32,
+            0x0400_0294 if arm9 => (self.maths.numerator >> 32) as u32,
+            0x0400_0298 if arm9 => self.maths.denominator as u32,
+            0x0400_029C if arm9 => (self.maths.denominator >> 32) as u32,
+            0x0400_02A0 if arm9 => self.maths.quotient as u32,
+            0x0400_02A4 if arm9 => (self.maths.quotient >> 32) as u32,
+            0x0400_02A8 if arm9 => self.maths.remainder as u32,
+            0x0400_02AC if arm9 => (self.maths.remainder >> 32) as u32,
+            0x0400_02B0 if arm9 => self.maths.sqrt_control.into(),
+            0x0400_02B4 if arm9 => self.maths.sqrt_result,
+            0x0400_02B8 if arm9 => self.maths.sqrt_param as u32,
+            0x0400_02BC if arm9 => (self.maths.sqrt_param >> 32) as u32,
+            0x0400_0300 => u32::from(self.postflg[cpu]),
+            0x0400_0304 => u32::from(if arm9 { self.powcnt1 } else { self.powcnt2 }),
+            0x0400_0400..=0x0400_051C if !arm9 => {
+                read32(&self.sound_regs, (addr - 0x0400_0400) as usize)
+            }
+            0x0410_0000 => {
+                let (value, irq) = self.ipc.receive(cpu);
+                self.raise_ipc(irq);
+                value
+            }
+            0x0410_0010 => self.read_card_data(),
+            _ => 0,
+        }
+    }
+
+    /// Writes the bytes of `value` selected by `mask` to the I/O word at
+    /// `addr` (word-aligned) as CPU `cpu`.
+    fn io_write32(&mut self, cpu: usize, addr: u32, value: u32, mask: u32) {
+        let arm9 = cpu == ARM9;
+        let low = mask & 0xFFFF != 0;
+        let high = mask & 0xFFFF_0000 != 0;
+        match addr {
+            0x0400_0004 => {
+                if low {
+                    let status = merge16(self.lcd.dispstat[cpu], value, mask);
+                    self.lcd.set_status(cpu, status);
+                }
+            }
+            0x0400_0000..=0x0400_006C if arm9 => {
+                Self::store_masked(&mut self.engine_regs[0], (addr & 0x7F) as usize, value, mask);
+            }
+            0x0400_1000..=0x0400_106C if arm9 => {
+                Self::store_masked(&mut self.engine_regs[1], (addr & 0x7F) as usize, value, mask);
+            }
+            0x0400_00B0..=0x0400_00DC => {
+                let (n, reg) = (((addr - 0x0400_00B0) / 12) as usize, (addr - 0x0400_00B0) % 12);
+                let ch = &mut self.dma[cpu].channels[n];
+                match reg {
+                    0 => ch.source = merge(ch.source, value, mask),
+                    4 => ch.dest = merge(ch.dest, value, mask),
+                    _ => {
+                        let control = merge(ch.control, value, mask);
+                        if self.dma[cpu].set_control(n, control) {
+                            self.run_dma(cpu, n);
+                        } else if self.dma[cpu].timing(n) == Timing::Cartridge {
+                            self.run_cartridge_dma();
+                        }
+                    }
+                }
+            }
+            0x0400_00E0..=0x0400_00EC if arm9 => {
+                let fill = &mut self.dma[ARM9].fill[((addr >> 2) & 3) as usize];
+                *fill = merge(*fill, value, mask);
+            }
+            0x0400_0100..=0x0400_010C => {
+                let n = ((addr >> 2) & 3) as usize;
+                if low {
+                    self.timers[cpu].set_reload(n, value as u16);
+                }
+                if high {
+                    let control = merge16(self.timers[cpu].control(n), value >> 16, mask >> 16);
+                    self.timers[cpu].set_control(n, control, &mut self.scheduler);
+                }
+            }
+            0x0400_0130 => {
+                if high {
+                    self.keycnt[cpu] = merge16(self.keycnt[cpu], value >> 16, mask >> 16) & 0xC3FF;
+                    self.check_keypad_irq(cpu);
+                }
+            }
+            0x0400_0134 if !arm9 => {
+                if low {
+                    self.rcnt = merge16(self.rcnt, value, mask);
+                }
+            }
+            0x0400_0180 => {
+                if low {
+                    let sync = merge16(self.ipc.sync(cpu), value, mask);
+                    let irq = self.ipc.set_sync(cpu, sync);
+                    self.raise_ipc(irq);
+                }
+            }
+            0x0400_0184 => {
+                if low {
+                    let control = merge16(self.ipc.control(cpu), value, mask);
+                    let irq = self.ipc.set_control(cpu, control);
+                    self.raise_ipc(irq);
+                }
+            }
+            0x0400_0188 => {
+                let irq = self.ipc.send(cpu, value & mask);
+                self.raise_ipc(irq);
+            }
+            0x0400_01A0 => {
+                if low {
+                    self.slot.spi_control = merge16(self.slot.spi_control, value, mask);
+                }
+            }
+            0x0400_01A4 => {
+                let control = merge(self.slot.rom_control, value, mask);
+                self.slot.set_rom_control(control);
+                if control & (1 << 31) != 0 {
+                    self.run_cartridge_dma();
+                }
+            }
+            0x0400_01A8 | 0x0400_01AC => {
+                let at = (addr & 4) as usize;
+                for i in 0..4 {
+                    if mask & (0xFF << (i * 8)) != 0 {
+                        self.slot.command[at + i] = (value >> (i * 8)) as u8;
+                    }
+                }
+            }
+            0x0400_0204 => {
+                if low {
+                    let old = u32::from(self.exmemcnt);
+                    let writable = if arm9 { 0xFF80 } else { 0x7F };
+                    self.exmemcnt = merge(old, value, mask & writable) as u16;
+                }
+            }
+            0x0400_0208 => self.irq[cpu].ime = merge(self.irq[cpu].ime, value, mask) & 1,
+            0x0400_0210 => self.irq[cpu].ie = merge(self.irq[cpu].ie, value, mask),
+            0x0400_0214 => self.irq[cpu].acknowledge(value & mask),
+            0x0400_0240..=0x0400_0248 if arm9 => {
+                for i in 0..4u32 {
+                    if mask & (0xFF << (i * 8)) == 0 {
+                        continue;
+                    }
+                    let byte = (value >> (i * 8)) as u8;
+                    match addr - 0x0400_0240 + i {
+                        7 => self.set_wramcnt(byte),
+                        bank @ 0..=6 => self.vram.set_control(bank as usize, byte),
+                        bank @ 8..=9 => self.vram.set_control(bank as usize - 1, byte),
+                        _ => {}
+                    }
+                }
+            }
+            0x0400_0280..=0x0400_02BC if arm9 => self.write_maths(addr, value, mask),
+            0x0400_0300 => {
+                if mask & 0xFF != 0 {
+                    // POSTFLG bit 0 can only be set; the ARM9's bit 1 is plain.
+                    let byte = value as u8;
+                    let old = self.postflg[cpu];
+                    self.postflg[cpu] =
+                        if arm9 { (old | byte) & 1 | byte & 2 } else { old | byte & 1 };
+                }
+                if !arm9 && mask & 0xFF00 != 0 && (value >> 14) & 3 >= 2 {
+                    // HALTCNT: 2 = halt, 3 = sleep (treated as halt).
+                    self.halt7 = true;
+                }
+            }
+            0x0400_0304 => {
+                if low {
+                    if arm9 {
+                        self.powcnt1 = merge16(self.powcnt1, value, mask) & 0x820F;
+                    } else {
+                        self.powcnt2 = merge16(self.powcnt2, value, mask) & 3;
+                    }
+                }
+            }
+            0x0400_0400..=0x0400_051C if !arm9 => {
+                Self::store_masked(
+                    &mut self.sound_regs,
+                    (addr - 0x0400_0400) as usize,
+                    value,
+                    mask,
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn store_masked(mem: &mut [u8], offset: usize, value: u32, mask: u32) {
+        let old = read32(mem, offset);
+        write32(mem, offset, merge(old, value, mask));
+    }
+
+    fn write_maths(&mut self, addr: u32, value: u32, mask: u32) {
+        let m = &mut self.maths;
+        let set_half = |old: u64, high: bool| -> u64 {
+            let shift = if high { 32 } else { 0 };
+            let part = merge((old >> shift) as u32, value, mask);
+            (old & !(0xFFFF_FFFF << shift)) | u64::from(part) << shift
+        };
+        match addr {
+            0x0400_0280 => {
+                m.div_control = merge16(m.div_control, value, mask & 3);
+                m.divide();
+            }
+            0x0400_0290 | 0x0400_0294 => {
+                m.numerator = set_half(m.numerator, addr & 4 != 0);
+                m.divide();
+            }
+            0x0400_0298 | 0x0400_029C => {
+                m.denominator = set_half(m.denominator, addr & 4 != 0);
+                m.divide();
+            }
+            0x0400_02B0 => {
+                m.sqrt_control = merge16(m.sqrt_control, value, mask & 1);
+                m.square_root();
+            }
+            0x0400_02B8 | 0x0400_02BC => {
+                m.sqrt_param = set_half(m.sqrt_param, addr & 4 != 0);
+                m.square_root();
+            }
+            _ => {}
+        }
+    }
+
+    fn raise_ipc(&mut self, irq: [u32; 2]) {
+        self.irq[ARM9].request(irq[ARM9]);
+        self.irq[ARM7].request(irq[ARM7]);
+    }
+
+    /// Writes POSTFLG for both CPUs and the power registers as the firmware
+    /// leaves them (direct boot).
+    pub(crate) fn set_boot_registers(&mut self) {
+        self.postflg = [1, 1];
+        self.powcnt1 = 0x820F;
+        self.powcnt2 = 1;
+        write16(&mut self.sound_regs, 0x104, 0x0200); // SOUNDBIAS
+        self.slot.spi_control = 0x8000;
+    }
+}
+
+/// The ARM9's view of the hardware.
+pub struct Arm9Bus<'a>(pub &'a mut Hardware);
+
+/// The ARM7's view of the hardware.
+pub struct Arm7Bus<'a>(pub &'a mut Hardware);
+
+impl Bus for Arm9Bus<'_> {
+    #[inline]
+    fn read8(&mut self, addr: u32) -> u8 {
+        self.0.read9::<1>(addr) as u8
+    }
+    #[inline]
+    fn read16(&mut self, addr: u32) -> u16 {
+        self.0.read9::<2>(addr) as u16
+    }
+    #[inline]
+    fn read32(&mut self, addr: u32) -> u32 {
+        self.0.read9::<4>(addr)
+    }
+    #[inline]
+    fn write8(&mut self, addr: u32, value: u8) {
+        self.0.write9::<1>(addr, value.into());
+    }
+    #[inline]
+    fn write16(&mut self, addr: u32, value: u16) {
+        self.0.write9::<2>(addr, value.into());
+    }
+    #[inline]
+    fn write32(&mut self, addr: u32, value: u32) {
+        self.0.write9::<4>(addr, value);
+    }
+    fn tcm_changed(&mut self, cp15: &Cp15) {
+        self.0.map_tcm(cp15);
+    }
+}
+
+impl Bus for Arm7Bus<'_> {
+    #[inline]
+    fn read8(&mut self, addr: u32) -> u8 {
+        self.0.read7::<1>(addr) as u8
+    }
+    #[inline]
+    fn read16(&mut self, addr: u32) -> u16 {
+        self.0.read7::<2>(addr) as u16
+    }
+    #[inline]
+    fn read32(&mut self, addr: u32) -> u32 {
+        self.0.read7::<4>(addr)
+    }
+    #[inline]
+    fn write8(&mut self, addr: u32, value: u8) {
+        self.0.write7::<1>(addr, value.into());
+    }
+    #[inline]
+    fn write16(&mut self, addr: u32, value: u16) {
+        self.0.write7::<2>(addr, value.into());
+    }
+    #[inline]
+    fn write32(&mut self, addr: u32, value: u32) {
+        self.0.write7::<4>(addr, value);
+    }
+}

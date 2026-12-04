@@ -5,7 +5,8 @@ A Nintendo DS emulator written in Rust.
 ## Status
 
 Early: the workspace, its rules and tooling are in place, cartridge images
-can be read, and the ARM CPU core runs ARM and Thumb code. See
+can be read, the ARM CPU core runs ARM and Thumb code, and the console
+direct-boots a cartridge with its memory maps, core devices and HLE BIOS. See
 [docs/roadmap.md](docs/roadmap.md) for what is done and what is next, and
 [docs/architecture.md](docs/architecture.md) for how the crates map onto the
 hardware.
@@ -15,6 +16,7 @@ hardware.
 | Cartridge image | Header (title, codes, binaries, tables), CRC16 checks, NitroFS listing |
 | ARM CPU | Both cores (ARMv5TE ARM9, ARMv4T ARM7): every ARM and Thumb instruction, CP15, modes and banking, exceptions, IRQs, halting |
 | Disassembler | ARM and Thumb, per core, in unified syntax (checked against llvm-mc) |
+| System | Both memory maps, scheduler, IRQ, timers, DMA, IPC, maths, keypad, LCD timing, VRAM banking, cartridge reads, direct boot, HLE BIOS |
 | Everything else | Planned |
 
 ## Building

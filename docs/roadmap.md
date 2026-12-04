@@ -9,10 +9,11 @@
 | CP15 | ✅ Done | Every register; TCM layout reported to the bus; wait for interrupt. Protection unit stored, not enforced |
 | Disassembler | ✅ Done | ARM and Thumb, unified syntax; `scripts/disasm-roundtrip.py` checks it against llvm-mc |
 | Assembler | ⏳ | For patching from the debugger; reads the disassembler's text |
-| System: buses, scheduler, IRQ, timers, DMA, IPC, maths | ⏳ | |
-| Direct boot + HLE BIOS | ⏳ | First milestone that runs homebrew |
+| System: buses, scheduler, IRQ, timers, DMA, IPC, maths | ✅ Done | Plus keypad, LCD timing, VRAM banking, the cartridge slot (B7 reads, chip ID, card DMA). Transfers complete instantly; no wait states yet |
+| Direct boot + HLE BIOS | ✅ Done | Every DS SWI incl. decompression with callbacks and the sound tables; IRQs go through a tiny BIOS stub's dispatcher |
+| SPI (firmware, touch, power), RTC, backup memory | ⏳ | Direct boot writes default user settings meanwhile |
 | Test ROM toolchain (`tools/testroms`) | ⏳ | clang + ld.lld, as in PX86-NintendoDS |
-| 2D engines, LCD timing | ⏳ | |
+| 2D engines | ⏳ | |
 | Debugger engine + gRPC debug server | ⏳ | For Code Designer Studio, see `codedesigner-plugin.md` |
 | Window frontend, input, touch | ⏳ | |
 | Cartridge protocol, saves | ⏳ | |

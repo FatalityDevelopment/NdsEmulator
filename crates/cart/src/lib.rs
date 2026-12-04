@@ -14,7 +14,7 @@ mod header;
 mod nitrofs;
 mod rom;
 
-pub use crc16::crc16;
+pub use crc16::{crc16, crc16_with};
 pub use header::{BinaryInfo, HEADER_SIZE, Header, HeaderError, LOGO_CRC, Region};
 pub use nitrofs::{FileEntry, FileSystem, FsError};
 pub use rom::{Rom, RomError};
