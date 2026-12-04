@@ -40,6 +40,13 @@ pack lists it as an emulator.
     FIFO registers that pop are skipped).
   - Registers by name, CPSR/SPSR with their fields, the ARM9's CP15.
   - Disassembly with control flow and branch targets.
+  - Value searches (`search.rs`): a first scan over up to 16 MiB of a
+    space (integers, floats, bytes or text; equal, not equal, greater,
+    less, between or unknown), then scans that narrow it against a value
+    or the last scan (changed, unchanged, increased, decreased, by an
+    amount), with undo. Pointer chains through main RAM that lead to an
+    address. Snapshots of memory (16 kept) and their differences, as
+    changed runs.
 
   It costs nothing while nothing is armed: the console then runs its
   plain loop. Armed, slices go through a probe that checks each
@@ -51,7 +58,7 @@ pack lists it as an emulator.
   (protox compiles `proto/consoledbg/v1`, a copy of the
   console-debug-protocol repository's files, so no `protoc` is needed).
   It serves Target, Session, Execution, Breakpoints, Memory, Registers,
-  Code, Threads (call stacks), Media (screenshots and frame streams of both screens, RGBA8 or
+  Code, Threads (call stacks), Search, Snapshots, Media (screenshots and frame streams of both screens, RGBA8 or
   PNG) and Input (the buttons). Requests become jobs that the emulation
   thread runs between slices; the console has one owner and no locks.
 - **`nds run game.nds --debug-server <port | address:port> [--port-file f]`**:
@@ -69,6 +76,9 @@ pack lists it as an emulator.
   `nds_registers`, `nds_set_register`, `nds_disassemble`,
   `nds_set_breakpoint`, `nds_set_watchpoint` (both with conditions),
   `nds_list_breakpoints`, `nds_remove_breakpoint`, `nds_call_stack`,
+  `nds_search_start`, `nds_search_next`, `nds_search_undo`,
+  `nds_search_results`, `nds_find_pointers`, `nds_snapshot`,
+  `nds_snapshots`, `nds_snapshot_diff`, `nds_drop_snapshot`,
   `nds_screenshot` (PNG) and `nds_press`; `nds_step` steps into, over or
   out.
   `--readonly` leaves out the three that change the game.
@@ -77,7 +87,9 @@ Capabilities claimed in `Describe`: `breakpoints.exec`,
 `breakpoints.memory`, `breakpoints.condition`, `breakpoints.log`,
 `execution.step-over`, `execution.step-out`, `execution.run-to`,
 `execution.frame-advance`, `execution.reset`, `memory.peek`,
-`code.disassemble`, `call-stack`, `input.inject`, `media.frames.png`. Methods for what is missing answer UNIMPLEMENTED.
+`code.disassemble`, `call-stack`, `search`, `snapshots`,
+`snapshots.history`, `input.inject`, `media.frames.png`. Methods for what
+is missing answer UNIMPLEMENTED.
 
 ## In Code Designer Studio
 
@@ -88,7 +100,7 @@ on the DS as they do on the PS2.
 
 ## Next
 
-1. Memory watches, scans and snapshots (`Search`, `Snapshots`), cheats.
+1. Cheats (codes applied every frame).
 2. `Storage` for the cartridge's save memory once backup memory is
    emulated; touch input once the SPI bus is.
 3. The assembler (`Code.Assemble`); MCP over HTTP on the debug server's

@@ -17,6 +17,7 @@
 
 mod text;
 
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine;
@@ -26,7 +27,9 @@ use nds_debug_server::{
         self as cdp, breakpoints_client::BreakpointsClient, code_client::CodeClient, event,
         execution_client::ExecutionClient, input_client::InputClient, media_client::MediaClient,
         memory_client::MemoryClient, registers_client::RegistersClient,
-        session_client::SessionClient, target_client::TargetClient, threads_client::ThreadsClient,
+        search_client::SearchClient, session_client::SessionClient,
+        snapshots_client::SnapshotsClient, target_client::TargetClient,
+        threads_client::ThreadsClient,
     },
 };
 use rmcp::{
@@ -62,6 +65,10 @@ pub struct NdsTools {
     channel: Channel,
     /// Where the debug server is, for error messages.
     addr: String,
+    /// The value type of the search this server started, so later scans
+    /// read their values the same way (`u32` for a search started
+    /// elsewhere).
+    search_type: Arc<Mutex<cdp::ScanValueType>>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -138,7 +145,12 @@ impl NdsTools {
                 tool_router.remove_route(name);
             }
         }
-        Ok(Self { channel, addr: addr.into(), tool_router })
+        Ok(Self {
+            channel,
+            addr: addr.into(),
+            search_type: Arc::new(Mutex::new(cdp::ScanValueType::U32)),
+            tool_router,
+        })
     }
 
     fn explain(&self, problem: impl Into<Problem>) -> String {
@@ -440,6 +452,99 @@ pub struct PressArgs {
     pub buttons: Vec<String>,
     /// Frames to hold them (default 6); 0 holds until changed.
     pub frames: Option<u32>,
+}
+
+/// `nds_search_start`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SearchStartArgs {
+    /// Memory space to search (default `main-ram`).
+    pub space: Option<String>,
+    /// Where to start in it (default 0).
+    pub address: Option<String>,
+    /// Bytes to search (default: to the end of the space; at most 16 MiB).
+    pub length: Option<String>,
+    /// `u8`, `u16`, `u32` (default), `u64`, `i8`…`i64`, `f32`, `f64`,
+    /// `bytes` (hex) or `string`.
+    pub r#type: Option<String>,
+    /// `equal` (default), `not_equal`, `greater`, `less`, `between` or
+    /// `unknown` (every address, to compare in later scans).
+    pub comparison: Option<String>,
+    /// The value (decimal, `0x` hex, negative, a float, hex bytes or text,
+    /// by type).
+    pub value: Option<String>,
+    /// For `between`: the upper bound.
+    pub value_to: Option<String>,
+    /// Only addresses aligned to the value's size (default true).
+    pub aligned: Option<bool>,
+}
+
+/// `nds_search_next`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SearchNextArgs {
+    /// `equal`, `not_equal`, `greater`, `less`, `between`, or against the
+    /// last scan: `changed`, `unchanged`, `increased`, `decreased`,
+    /// `increased_by`, `decreased_by`.
+    pub comparison: String,
+    /// The value, written as for the first scan's type.
+    pub value: Option<String>,
+    /// For `between`: the upper bound.
+    pub value_to: Option<String>,
+}
+
+/// `nds_search_results`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SearchResultsArgs {
+    /// The first result to show (default 0).
+    pub offset: Option<u64>,
+    /// How many (default 50, at most 1000).
+    pub limit: Option<u32>,
+}
+
+/// `nds_find_pointers`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PointersArgs {
+    /// The address to reach (in main RAM, as a bus address or a main-ram
+    /// offset with `space`).
+    pub address: String,
+    /// `arm9` (default: a bus address) or `main-ram`.
+    pub space: Option<String>,
+    /// Most pointer reads per chain (default 3, at most 6).
+    pub max_depth: Option<u32>,
+    /// Largest offset added after a read (default 0x1000).
+    pub max_offset: Option<String>,
+    /// Most chains (default 20).
+    pub limit: Option<u32>,
+}
+
+/// `nds_snapshot`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SnapshotArgs {
+    /// A name to recognise it by.
+    pub name: Option<String>,
+    /// Memory space (default `main-ram`).
+    pub space: Option<String>,
+    /// Where to start (default 0).
+    pub address: Option<String>,
+    /// Bytes (default: to the end of the space; at most 16 MiB).
+    pub length: Option<String>,
+}
+
+/// `nds_snapshot_diff`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct DiffArgs {
+    /// The earlier snapshot's id.
+    pub from: String,
+    /// The later snapshot's id (default: memory now).
+    pub to: Option<String>,
+    /// Most changes to show (default 50).
+    pub limit: Option<u32>,
+}
+
+/// `nds_drop_snapshot`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SnapshotIdArgs {
+    /// The snapshot's id.
+    pub id: String,
 }
 
 // ── Tools ───────────────────────────────────────────────────────────────
@@ -764,6 +869,198 @@ impl NdsTools {
         ok(lines.join("\n"))
     }
 
+    #[tool(description = "Start a value search (a cheat search) over memory, by default all \
+        of main RAM for 32-bit values: equal to a value, in a range, or unknown (every \
+        address) to narrow later with nds_search_next. Replaces any search in progress.")]
+    async fn nds_search_start(&self, Parameters(args): Parameters<SearchStartArgs>) -> ToolResult {
+        let value_type = tri!(self, text::value_type(args.r#type.as_deref()));
+        let comparison = tri!(self, text::comparison(args.comparison.as_deref()));
+        let value = tri!(self, search_value(value_type, args.value.as_deref()));
+        let value_to = tri!(self, search_value(value_type, args.value_to.as_deref()));
+        let number = |text: Option<&String>| text.map_or(Ok(0), |t| text::number(t));
+        let range = cdp::AddressRange {
+            space: args.space.unwrap_or_else(|| "main-ram".into()),
+            address: tri!(self, number(args.address.as_ref())),
+            length: tri!(self, number(args.length.as_ref())),
+        };
+        let request = cdp::StartSearchRequest {
+            ranges: vec![range],
+            r#type: value_type.into(),
+            comparison: comparison.into(),
+            value,
+            value_to,
+            aligned: args.aligned.unwrap_or(true),
+            big_endian: None,
+        };
+        let status = tri!(self, SearchClient::new(self.channel.clone()).start(request).await);
+        *self.search_type.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = value_type;
+        ok(search_status(&status.into_inner()))
+    }
+
+    #[tool(description = "Narrow the value search: keep the addresses whose value now \
+        compares as asked, with a value or with the last scan (changed, increased_by…).")]
+    async fn nds_search_next(&self, Parameters(args): Parameters<SearchNextArgs>) -> ToolResult {
+        let comparison = tri!(self, text::comparison(Some(&args.comparison)));
+        let value_type =
+            *self.search_type.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut search = SearchClient::new(self.channel.clone());
+        let request = cdp::NextSearchRequest {
+            comparison: comparison.into(),
+            value: tri!(self, search_value(value_type, args.value.as_deref())),
+            value_to: tri!(self, search_value(value_type, args.value_to.as_deref())),
+        };
+        let status = tri!(self, search.next(request).await);
+        ok(search_status(&status.into_inner()))
+    }
+
+    #[tool(description = "Undo the last nds_search_next.")]
+    async fn nds_search_undo(&self) -> ToolResult {
+        let request = cdp::UndoSearchRequest {};
+        let status = tri!(self, SearchClient::new(self.channel.clone()).undo(request).await);
+        ok(search_status(&status.into_inner()))
+    }
+
+    #[tool(description = "The value search's results: each address with its value now and \
+        at the last scan.")]
+    async fn nds_search_results(
+        &self,
+        Parameters(args): Parameters<SearchResultsArgs>,
+    ) -> ToolResult {
+        let request = cdp::SearchResultsRequest {
+            offset: args.offset.unwrap_or(0),
+            limit: args.limit.unwrap_or(50).min(1000),
+        };
+        let reply =
+            tri!(self, SearchClient::new(self.channel.clone()).results(request).await).into_inner();
+        let hex = |v: Option<&cdp::Value>| {
+            v.map_or_else(String::new, |v| {
+                v.bytes.iter().rev().map(|b| format!("{b:02x}")).collect()
+            })
+        };
+        let mut lines: Vec<String> = reply
+            .results
+            .iter()
+            .map(|r| {
+                let at = r.address.as_ref().map_or(0, |a| a.address);
+                format!("{at:08x}: {} (was {})", hex(r.value.as_ref()), hex(r.previous.as_ref()))
+            })
+            .collect();
+        lines.push(format!("{} results in all", reply.total));
+        ok(lines.join("\n"))
+    }
+
+    #[tool(description = "Pointer chains in main RAM that lead to an address: read the word \
+        at the base, add the first offset, read again, and so on. Useful when a value moves \
+        between runs but a pointer to it does not.")]
+    async fn nds_find_pointers(&self, Parameters(args): Parameters<PointersArgs>) -> ToolResult {
+        let address = tri!(self, text::number(&args.address));
+        let max_offset = match &args.max_offset {
+            Some(text) => tri!(self, text::number(text)),
+            None => 0,
+        };
+        let request = cdp::FindPointersRequest {
+            target: Some(cdp::Address {
+                space: args.space.unwrap_or_else(|| "arm9".into()),
+                address,
+            }),
+            ranges: Vec::new(),
+            max_depth: args.max_depth.unwrap_or(0),
+            max_offset,
+            limit: args.limit.unwrap_or(20),
+        };
+        let chains =
+            tri!(self, SearchClient::new(self.channel.clone()).find_pointers(request).await)
+                .into_inner()
+                .chains;
+        if chains.is_empty() {
+            return ok("no pointer chains found");
+        }
+        let lines: Vec<String> = chains
+            .iter()
+            .map(|c| {
+                let mut text = format!("[{:08x}]", c.base.as_ref().map_or(0, |b| b.address));
+                for (k, offset) in c.offsets.iter().enumerate() {
+                    text = if k + 1 < c.offsets.len() {
+                        format!("[{text} + {offset:#x}]")
+                    } else {
+                        format!("{text} + {offset:#x}")
+                    };
+                }
+                text
+            })
+            .collect();
+        ok(lines.join("\n"))
+    }
+
+    #[tool(description = "Copy a range of memory (default all of main RAM) to compare later \
+        with nds_snapshot_diff.")]
+    async fn nds_snapshot(&self, Parameters(args): Parameters<SnapshotArgs>) -> ToolResult {
+        let number = |text: Option<&String>| text.map_or(Ok(0), |t| text::number(t));
+        let range = cdp::AddressRange {
+            space: args.space.unwrap_or_else(|| "main-ram".into()),
+            address: tri!(self, number(args.address.as_ref())),
+            length: tri!(self, number(args.length.as_ref())),
+        };
+        let request =
+            cdp::TakeSnapshotRequest { ranges: vec![range], name: args.name.unwrap_or_default() };
+        let info =
+            tri!(self, SnapshotsClient::new(self.channel.clone()).take(request).await).into_inner();
+        ok(format!("snapshot {} ({} bytes, frame {})", info.id, info.bytes, info.frame))
+    }
+
+    #[tool(description = "The snapshots taken: id, name, size and frame.")]
+    async fn nds_snapshots(&self) -> ToolResult {
+        let request = cdp::ListSnapshotsRequest {};
+        let list = tri!(self, SnapshotsClient::new(self.channel.clone()).list(request).await)
+            .into_inner()
+            .snapshots;
+        if list.is_empty() {
+            return ok("no snapshots");
+        }
+        let lines: Vec<String> = list
+            .iter()
+            .map(|s| format!("{} {:?}: {} bytes, frame {}", s.id, s.name, s.bytes, s.frame))
+            .collect();
+        ok(lines.join("\n"))
+    }
+
+    #[tool(description = "Where memory changed between two snapshots, or since one: each \
+        changed run's address, length and bytes before and after.")]
+    async fn nds_snapshot_diff(&self, Parameters(args): Parameters<DiffArgs>) -> ToolResult {
+        let request = cdp::DiffSnapshotsRequest {
+            from: args.from,
+            to: args.to.unwrap_or_default(),
+            limit: args.limit.unwrap_or(50),
+        };
+        let diff =
+            tri!(self, SnapshotsClient::new(self.channel.clone()).diff(request).await).into_inner();
+        let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ");
+        let mut lines: Vec<String> = diff
+            .changes
+            .iter()
+            .map(|c| {
+                let r = c.range.as_ref().cloned().unwrap_or_default();
+                format!(
+                    "{}:{:08x}+{}: {} -> {}",
+                    r.space,
+                    r.address,
+                    r.length,
+                    hex(&c.before),
+                    hex(&c.after)
+                )
+            })
+            .collect();
+        lines.push(format!("{} changed runs in all", diff.total));
+        ok(lines.join("\n"))
+    }
+
+    #[tool(description = "Drop a snapshot (16 are kept at most).")]
+    async fn nds_drop_snapshot(&self, Parameters(args): Parameters<SnapshotIdArgs>) -> ToolResult {
+        let request = cdp::DropSnapshotRequest { id: args.id.clone() };
+        tri!(self, SnapshotsClient::new(self.channel.clone()).drop(request).await);
+        ok(format!("dropped snapshot {}", args.id))
+    }
+
     #[tool(description = "List breakpoints and watchpoints with their hit counts.")]
     async fn nds_list_breakpoints(&self) -> ToolResult {
         let list = tri!(self, self.breakpoints().list(cdp::ListBreakpointsRequest {}).await)
@@ -812,6 +1109,20 @@ impl NdsTools {
         }
         ok(format!("holding {} for {frames} frames", args.buttons.join("+")))
     }
+}
+
+/// A search value from text, as bytes of `value_type`; `None` when not
+/// given.
+fn search_value(
+    value_type: cdp::ScanValueType,
+    text: Option<&str>,
+) -> Result<Option<cdp::Value>, String> {
+    text.map(|t| text::value(value_type, t).map(|bytes| cdp::Value { bytes, u64: None }))
+        .transpose()
+}
+
+fn search_status(status: &cdp::SearchStatus) -> String {
+    format!("{} results after {} scans", status.results, status.scans)
 }
 
 fn action(log: Option<bool>) -> cdp::BreakpointAction {

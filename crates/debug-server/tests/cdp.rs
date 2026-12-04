@@ -18,7 +18,9 @@ use nds_debug_server::{
         self as cdp, breakpoints_client::BreakpointsClient, code_client::CodeClient,
         execution_client::ExecutionClient, input_client::InputClient, media_client::MediaClient,
         memory_client::MemoryClient, registers_client::RegistersClient,
-        session_client::SessionClient, target_client::TargetClient, threads_client::ThreadsClient,
+        search_client::SearchClient, session_client::SessionClient,
+        snapshots_client::SnapshotsClient, target_client::TargetClient,
+        threads_client::ThreadsClient,
     },
 };
 use tokio_stream::StreamExt;
@@ -398,4 +400,101 @@ async fn conditions_step_out_and_call_stacks() {
         Err(status) => assert_eq!(status.code(), tonic::Code::FailedPrecondition),
     }
     execution.resume(cdp::ResumeRequest {}).await.unwrap();
+}
+
+#[tokio::test]
+async fn searches_pointers_and_snapshots() {
+    let running = start();
+    let channel = channel(running.addr).await;
+    let mut memory = MemoryClient::new(channel.clone());
+    let mut search = SearchClient::new(channel.clone());
+    let mut snapshots = SnapshotsClient::new(channel.clone());
+    let mut execution = ExecutionClient::new(channel.clone());
+    execution.pause(cdp::PauseRequest {}).await.unwrap();
+
+    let write = |address: u64, data: &[u8]| cdp::WriteMemoryRequest {
+        address: Some(cdp::Address { space: "main-ram".into(), address }),
+        data: data.to_vec(),
+    };
+    // A pointer at 0x3F_0000 to a structure at 0x3F_0100 whose field
+    // (+8) holds a 32-bit counter, 12345.
+    memory.write(write(0x3F_0000, &0x023F_0100u32.to_le_bytes())).await.unwrap();
+    memory.write(write(0x3F_0108, &12345u32.to_le_bytes())).await.unwrap();
+    let range = |address, length| cdp::AddressRange { space: "main-ram".into(), address, length };
+    let value = |n: u64| Some(cdp::Value { bytes: Vec::new(), u64: Some(n) });
+
+    let snapshot = snapshots
+        .take(cdp::TakeSnapshotRequest { ranges: vec![range(0x3F_0000, 0x1000)], name: "a".into() })
+        .await
+        .unwrap()
+        .into_inner();
+    let status = search
+        .start(cdp::StartSearchRequest {
+            ranges: vec![range(0x3F_0000, 0x1_0000)],
+            r#type: cdp::ScanValueType::U32.into(),
+            comparison: cdp::ScanComparison::Equal.into(),
+            value: value(12345),
+            aligned: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!((status.results, status.scans), (1, 1));
+    memory.write(write(0x3F_0108, &12350u32.to_le_bytes())).await.unwrap();
+    let status = search
+        .next(cdp::NextSearchRequest {
+            comparison: cdp::ScanComparison::IncreasedBy.into(),
+            value: value(5),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!((status.results, status.scans), (1, 2));
+    let results = search
+        .results(cdp::SearchResultsRequest { offset: 0, limit: 10 })
+        .await
+        .unwrap()
+        .into_inner();
+    let found = &results.results[0];
+    assert_eq!(found.address.as_ref().unwrap().address, 0x3F_0108);
+    assert_eq!(found.value.as_ref().unwrap().u64, Some(12350));
+
+    let chains = search
+        .find_pointers(cdp::FindPointersRequest {
+            target: Some(cdp::Address { space: "main-ram".into(), address: 0x3F_0108 }),
+            ranges: vec![range(0x3F_0000, 0x1000)],
+            max_depth: 1,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .chains;
+    assert_eq!(chains[0].base.as_ref().unwrap().address, 0x023F_0000);
+    assert_eq!(chains[0].offsets, [8]);
+
+    // The counter changed since the snapshot.
+    let diff = snapshots
+        .diff(cdp::DiffSnapshotsRequest { from: snapshot.id.clone(), to: String::new(), limit: 0 })
+        .await
+        .unwrap()
+        .into_inner();
+    let change = &diff.changes[0];
+    assert_eq!(change.range.as_ref().unwrap().address, 0x3F_0108);
+    assert_eq!((change.before[0], change.after[0]), (0x39, 0x3E));
+    let history = snapshots
+        .history(cdp::SnapshotHistoryRequest { range: Some(range(0x3F_0108, 4)) })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(history.values[0].data, 12345u32.to_le_bytes());
+    snapshots.drop(cdp::DropSnapshotRequest { id: snapshot.id }).await.unwrap();
+    let listed = snapshots.list(cdp::ListSnapshotsRequest {}).await.unwrap().into_inner();
+    assert!(listed.snapshots.is_empty());
+
+    search.end(cdp::EndSearchRequest {}).await.unwrap();
+    let error = search.undo(cdp::UndoSearchRequest {}).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
 }

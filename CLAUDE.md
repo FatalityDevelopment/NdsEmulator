@@ -16,7 +16,8 @@ for the full plan; ✱ = exists today):
   sound. `crates/wifi` — the wireless hardware.
 - `crates/debug` ✱ — `nds-debug`: the debugger engine for remote
   debuggers (pause/step/run-to/frame advance, breakpoints, watchpoints,
-  conditions, call stacks, memory spaces, registers, disassembly);
+  conditions, call stacks, memory spaces, registers, disassembly, value
+  searches, pointer chains, snapshots);
   `crates/debug-server` ✱ —
   `nds-debug-server`: its opt-in gRPC server speaking the Console Debug
   Protocol (`proto/consoledbg/v1`, a copy of the console-debug-protocol
