@@ -137,16 +137,6 @@ fn fetch(arm: &Arm) -> (u32, u8) {
     if arm.cpsr().thumb() { (arm.pc() & !1, 2) } else { (arm.pc() & !3, 4) }
 }
 
-/// A probe that never stops: plain [`Nds::run_slice`].
-struct NoProbe;
-
-impl Probe for NoProbe {
-    #[inline(always)]
-    fn stop(&mut self, _: usize, _: &Arm) -> bool {
-        false
-    }
-}
-
 /// Where the real-time clock starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Clock {
@@ -272,17 +262,33 @@ impl Nds {
 
     /// Runs one slice: up to [`SLICE`] cycles, never past the next event.
     pub fn run_slice(&mut self) {
-        self.run_slice_probed(&mut NoProbe);
+        let end = self.slice_end();
+        self.run_arm9_fast(end);
+        self.run_arm7_fast(end);
+        self.finish_slice(end);
+    }
+
+    /// The end of the slice to run: the one a probe stopped, or a new one.
+    fn slice_end(&mut self) -> u64 {
+        self.slice_end.take().unwrap_or_else(|| {
+            let start = self.now();
+            (start + SLICE).min(self.hw.scheduler.next_time()).max(start + 1)
+        })
+    }
+
+    /// Moves the clock to the slice's end and fires the due events.
+    fn finish_slice(&mut self, end: u64) {
+        self.hw.scheduler.set_now(end);
+        while let Some((time, event)) = self.hw.scheduler.pop_due(end) {
+            self.hw.handle_event(event, time);
+        }
     }
 
     /// Like [`Nds::run_slice`], asking `probe` before each instruction.
     /// Returns the CPU the probe stopped, which leaves the slice unfinished:
     /// the next slice run finishes it, starting with that instruction.
     pub fn run_slice_probed<P: Probe>(&mut self, probe: &mut P) -> Option<usize> {
-        let end = self.slice_end.take().unwrap_or_else(|| {
-            let start = self.now();
-            (start + SLICE).min(self.hw.scheduler.next_time()).max(start + 1)
-        });
+        let end = self.slice_end();
         for cpu in [ARM9, ARM7] {
             let stopped =
                 if cpu == ARM9 { self.run_arm9(end, probe) } else { self.run_arm7(end, probe) };
@@ -291,11 +297,77 @@ impl Nds {
                 return Some(cpu);
             }
         }
-        self.hw.scheduler.set_now(end);
-        while let Some((time, event)) = self.hw.scheduler.pop_due(end) {
-            self.hw.handle_event(event, time);
-        }
+        self.finish_slice(end);
         None
+    }
+
+    /// Runs the ARM9 to `end` in batches: [`Arm::run`] returns after an
+    /// I/O access, a halt or an exception, which are looked at here as
+    /// [`Nds::run_arm9`] does after every instruction.
+    fn run_arm9_fast(&mut self, end: u64) {
+        while self.time[ARM9] < end {
+            let irq = &self.hw.irq[ARM9];
+            self.arm9.set_irq_line(irq.line());
+            if self.arm9.is_halted() {
+                if !irq.wake() {
+                    self.time[ARM9] = end;
+                    break;
+                }
+                self.arm9.wake();
+            }
+            self.hw.run_start = self.time[ARM9];
+            self.hw.io_touched = false;
+            let ran = self.arm9.run(&mut Arm9Bus(&mut self.hw), end - self.time[ARM9]);
+            self.time[ARM9] += ran;
+            if self.arm9.pc() == self.arm9.vector_base() + SWI_VECTOR && in_supervisor(&self.arm9) {
+                self.hle_swi9();
+            }
+        }
+    }
+
+    /// Runs the ARM7 to `end` in batches, as [`Nds::run_arm9_fast`].
+    fn run_arm7_fast(&mut self, end: u64) {
+        while self.time[ARM7] < end {
+            let irq = &self.hw.irq[ARM7];
+            self.arm7.set_irq_line(irq.line());
+            if self.arm7.is_halted() {
+                if !irq.wake() {
+                    self.time[ARM7] = end;
+                    break;
+                }
+                self.arm7.wake();
+            }
+            self.hw.run_start = self.time[ARM7];
+            self.hw.io_touched = false;
+            let ran =
+                self.arm7.run(&mut Arm7Bus(&mut self.hw), (end - self.time[ARM7]).div_ceil(2));
+            self.time[ARM7] += ran * 2;
+            if self.arm7.pc() == SWI_VECTOR && in_supervisor(&self.arm7) {
+                self.hle_swi7();
+            }
+            if self.hw.halt7 {
+                self.hw.halt7 = false;
+                self.arm7.halt();
+            }
+        }
+    }
+
+    /// Runs the SWI the ARM9 just entered in the HLE BIOS.
+    fn hle_swi9(&mut self) {
+        let outcome = self.hle[ARM9].swi(&mut self.arm9, &mut Arm9Bus(&mut self.hw));
+        self.time[ARM9] += outcome.cycles;
+        if outcome.halt {
+            self.arm9.halt();
+        }
+    }
+
+    /// Runs the SWI the ARM7 just entered in the HLE BIOS.
+    fn hle_swi7(&mut self) {
+        let outcome = self.hle[ARM7].swi(&mut self.arm7, &mut Arm7Bus(&mut self.hw));
+        self.time[ARM7] += outcome.cycles * 2;
+        if outcome.halt {
+            self.arm7.halt();
+        }
     }
 
     /// Runs the ARM9 to `end`; true if `probe` stopped it.
@@ -323,11 +395,7 @@ impl Nds {
             }
             self.time[ARM9] += 1;
             if self.arm9.pc() == self.arm9.vector_base() + SWI_VECTOR && in_supervisor(&self.arm9) {
-                let outcome = self.hle[ARM9].swi(&mut self.arm9, &mut Arm9Bus(&mut self.hw));
-                self.time[ARM9] += outcome.cycles;
-                if outcome.halt {
-                    self.arm9.halt();
-                }
+                self.hle_swi9();
             }
             if watching && probe.stop_after(ARM9, &self.arm9) {
                 return true;
@@ -361,11 +429,7 @@ impl Nds {
             }
             self.time[ARM7] += 2;
             if self.arm7.pc() == SWI_VECTOR && in_supervisor(&self.arm7) {
-                let outcome = self.hle[ARM7].swi(&mut self.arm7, &mut Arm7Bus(&mut self.hw));
-                self.time[ARM7] += outcome.cycles * 2;
-                if outcome.halt {
-                    self.arm7.halt();
-                }
+                self.hle_swi7();
             }
             if self.hw.halt7 {
                 self.hw.halt7 = false;

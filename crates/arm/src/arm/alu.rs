@@ -17,7 +17,7 @@ mod shift {
 }
 
 /// Adds with carry in; returns the result, carry out and signed overflow.
-#[inline]
+#[inline(always)]
 pub(crate) fn add_with_carry(a: u32, b: u32, carry: bool) -> (u32, bool, bool) {
     let wide = u64::from(a) + u64::from(b) + u64::from(carry);
     let result = wide as u32;
@@ -26,14 +26,14 @@ pub(crate) fn add_with_carry(a: u32, b: u32, carry: bool) -> (u32, bool, bool) {
 }
 
 /// `a - b - !carry`, with ARM's carry meaning "no borrow".
-#[inline]
+#[inline(always)]
 pub(crate) fn sub_with_carry(a: u32, b: u32, carry: bool) -> (u32, bool, bool) {
     add_with_carry(a, !b, carry)
 }
 
 /// Shifts by an immediate amount (0–31) with ARM's special cases for 0:
 /// `LSR #0` and `ASR #0` mean 32, `ROR #0` is RRX. Returns (value, carry).
-#[inline]
+#[inline(always)]
 pub(crate) fn shift_by_immediate(kind: u32, value: u32, amount: u32, carry: bool) -> (u32, bool) {
     match (kind, amount) {
         (shift::LSL, 0) => (value, carry),
@@ -49,7 +49,7 @@ pub(crate) fn shift_by_immediate(kind: u32, value: u32, amount: u32, carry: bool
 
 /// Shifts by a register's low byte (0–255). An amount of 0 leaves value and
 /// carry; amounts of 32 and more shift everything out.
-#[inline]
+#[inline(always)]
 pub(crate) fn shift_by_register(kind: u32, value: u32, amount: u32, carry: bool) -> (u32, bool) {
     if amount == 0 {
         return (value, carry);
@@ -99,14 +99,14 @@ impl Arm {
     /// Reads a register as an operand while an ARM instruction executes:
     /// R15 is pc + 8, or pc + 12 when the shift amount comes from a register
     /// (the extra fetch cycle).
-    #[inline]
+    #[inline(always)]
     fn operand(&self, index: usize, register_shift: bool) -> u32 {
         if index == 15 && register_shift { self.r[15].wrapping_add(4) } else { self.r[index] }
     }
 
     /// The shifter operand of a data-processing or single-transfer
     /// instruction with a register (bit 25 clear): `Rm, <shift>`.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn shifted_register(&self, op: u32) -> (u32, bool) {
         let kind = (op >> 5) & 3;
         let carry = self.cpsr.c();
@@ -122,6 +122,7 @@ impl Arm {
 
     /// AND/EOR/SUB/.../MVN. `immediate` is bit 25: the operand is a rotated
     /// 8-bit immediate rather than a shifted register.
+    #[inline(always)]
     pub(crate) fn data_processing(&mut self, op: u32, immediate: bool) {
         let (operand, shifter_carry) = if immediate {
             let rotate = ((op >> 8) & 0xF) * 2;
