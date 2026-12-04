@@ -14,8 +14,9 @@ performance is a first-class requirement, not a later phase.
 
 | Path | Where |
 |---|---|
-| Fetch/decode/execute | `crates/arm/src/cpu.rs` (`step`), `crates/arm/src/arm/`, `crates/arm/src/thumb/` |
-| Bus dispatch | the ARM9 and ARM7 buses in `crates/system` (planned) |
+| Fetch/decode/execute | `crates/arm/src/cpu.rs` (`step`), `crates/arm/src/arm/`, `crates/arm/src/thumb.rs` |
+| Bus dispatch | `crates/system/src/bus.rs` (`read9`, `write9`, `read7`, `write7`) |
+| The slice loop | `crates/system/src/nds.rs` (`run_arm9`, `run_arm7`) |
 | Scanline rendering | `crates/video` 2D engines, 3D renderer (once per frame, at VBlank) |
 
 ## Rules for hot paths
@@ -41,20 +42,24 @@ performance is a first-class requirement, not a later phase.
 
 ## Measuring
 
-The `nds bench` command (to be added with the system crate) runs a fixed
-ARM/Thumb loop on the full bus and prints MIPS. Until then, use a
-`#[test] #[ignore]` timing loop or `cargo bench`-free `std::time::Instant`
-measurements in the frontend.
+`nds bench [--frames N]` runs a fixed ARM and Thumb loop on both CPUs (loads
+and stores of every size, ALU ops with shifts, a multiply, a call with
+PUSH/POP, LDM/STM, an ARM↔Thumb round trip) on a console without a
+cartridge, for N frames of console time (default 600), and prints MIPS.
+Full speed is about 100 MIPS (each instruction counts as one cycle: 67 M
+ARM9 + 33 M ARM7 a second).
 
-Workflow for a hot-path change, once `scripts/bench-ab.sh` exists (copy
-Ps2Emulator's: deterministic host-instruction counts with cachegrind, plus
-wall clock best of N interleaved runs):
+Workflow for a hot-path change (`scripts/bench-ab.sh`):
 
-1. Gate on the deterministic instruction count; an increase > 1% needs a
-   justification.
-2. Also report wall clock, knowing code placement alone moves it ±15%.
-3. Put both numbers in the commit message.
-4. If it regresses, check inlining first (`nm -C --size-sort target/release/nds`).
+1. `scripts/bench-ab.sh --icount [base-ref]`: host instructions per
+   emulated instruction, counted with cachegrind (deterministic). This is
+   the gate; an increase > 1% needs a justification.
+2. `scripts/bench-ab.sh [base-ref]`: wall clock, best of 5 interleaved
+   runs. Code placement alone moves it ±15%.
+3. For anything that also touches devices or rendering, compare
+   `nds run tests/roms/gfxtest.nds --frames 30` under callgrind too.
+4. Put the numbers in the commit message.
+5. If it regresses, check inlining first (`nm -C --size-sort target/release/nds`).
 
 ## Profiling
 
