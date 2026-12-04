@@ -26,7 +26,7 @@ use nds_debug_server::{
         self as cdp, breakpoints_client::BreakpointsClient, code_client::CodeClient, event,
         execution_client::ExecutionClient, input_client::InputClient, media_client::MediaClient,
         memory_client::MemoryClient, registers_client::RegistersClient,
-        session_client::SessionClient, target_client::TargetClient,
+        session_client::SessionClient, target_client::TargetClient, threads_client::ThreadsClient,
     },
 };
 use rmcp::{
@@ -270,6 +270,9 @@ fn breakpoint_line(b: &cdp::Breakpoint) -> String {
     if b.hit_target > 0 {
         notes.push(format!("stops from hit {}", b.hit_target));
     }
+    if !b.condition.is_empty() {
+        notes.push(format!("if {}", b.condition));
+    }
     if b.temporary {
         notes.push("temporary".into());
     }
@@ -293,7 +296,8 @@ pub struct CpuArgs {
 pub struct StepArgs {
     /// `arm9` (default) or `arm7`; the other CPU keeps pace.
     pub cpu: Option<String>,
-    /// `into` (default: instructions) or `over` (run a call to its return).
+    /// `into` (default: instructions), `over` (run a call to its return)
+    /// or `out` (run until the current function returns).
     pub kind: Option<String>,
     /// For `into`: how many instructions (default 1).
     pub count: Option<u32>,
@@ -384,6 +388,10 @@ pub struct BreakpointArgs {
     pub hit_count: Option<u64>,
     /// Remove it after it stops the console once.
     pub temporary: Option<bool>,
+    /// Only act when this expression is true: registers (`r0`, `sp`,
+    /// `cpsr`), memory (`u32[0x02000000]`, `u8[main-ram:0x100]`, signed
+    /// `s16[...]`), C operators (`r0 == 3 && u16[r1] != 0`).
+    pub condition: Option<String>,
     /// Record each hit as an event and keep running instead of stopping.
     pub log: Option<bool>,
 }
@@ -402,6 +410,10 @@ pub struct WatchArgs {
     pub length: Option<u64>,
     /// `read`, `write` (default) or `access` (either).
     pub access: Option<String>,
+    /// Only act when this expression is true; besides registers and
+    /// memory it can use the access's `address`, `value` and `size`
+    /// (`value == 0x63`).
+    pub condition: Option<String>,
     /// Record each hit as an event and keep running instead of stopping.
     pub log: Option<bool>,
 }
@@ -499,14 +511,16 @@ impl NdsTools {
         ok("running")
     }
 
-    #[tool(description = "Step a paused CPU (the other keeps pace): into (instructions) or \
-        over (run a call to its return). Returns where it stopped.")]
+    #[tool(description = "Step a paused CPU (the other keeps pace): into (instructions), \
+        over (run a call to its return) or out (run until the function returns). Returns \
+        where it stopped.")]
     async fn nds_step(&self, Parameters(args): Parameters<StepArgs>) -> ToolResult {
         let cpu = tri!(self, text::cpu(args.cpu.as_deref()));
         let kind = match args.kind.as_deref().unwrap_or("into") {
             "into" => cdp::StepKind::Into,
             "over" => cdp::StepKind::Over,
-            other => return fail(format!("step kind is into or over, not `{other}`")),
+            "out" => cdp::StepKind::Out,
+            other => return fail(format!("step kind is into, over or out, not `{other}`")),
         };
         let request =
             cdp::StepRequest { cpu: cpu.into(), kind: kind.into(), count: args.count.unwrap_or(1) };
@@ -687,6 +701,7 @@ impl NdsTools {
             enabled: true,
             temporary: args.temporary.unwrap_or(false),
             hit_target: args.hit_count.unwrap_or(0),
+            condition: args.condition.unwrap_or_default(),
             ..Default::default()
         };
         let request = cdp::SetBreakpointRequest { breakpoint: Some(breakpoint) };
@@ -715,6 +730,7 @@ impl NdsTools {
             cpu: cpu.into(),
             address: Some(cdp::Address { space, address }),
             length: args.length.unwrap_or(4),
+            condition: args.condition.unwrap_or_default(),
             action: action(args.log).into(),
             enabled: true,
             ..Default::default()
@@ -722,6 +738,30 @@ impl NdsTools {
         let request = cdp::SetBreakpointRequest { breakpoint: Some(breakpoint) };
         let set = tri!(self, self.breakpoints().set(request).await).into_inner().breakpoint;
         ok(set.as_ref().map_or_else(|| "set".into(), breakpoint_line))
+    }
+
+    #[tool(description = "The calls a CPU is in, innermost first: each frame's PC (the \
+        return address for callers), stack pointer, function start and frame size. Found \
+        from the functions' prologues (DS code keeps no frame pointer), so unusual code can \
+        cut it short.")]
+    async fn nds_call_stack(&self, Parameters(args): Parameters<CpuArgs>) -> ToolResult {
+        let cpu = tri!(self, text::cpu(args.cpu.as_deref()));
+        let request = cdp::CallStackRequest { cpu: cpu.into(), thread: String::new() };
+        let frames = tri!(self, ThreadsClient::new(self.channel.clone()).call_stack(request).await)
+            .into_inner()
+            .frames;
+        let lines: Vec<String> = frames
+            .iter()
+            .enumerate()
+            .map(|(k, f)| {
+                let function = f.function.map_or_else(|| "?".into(), |a| format!("{a:08x}"));
+                format!(
+                    "#{k} pc {:08x}  sp {:08x}  function {function}  frame {} bytes",
+                    f.pc, f.sp, f.frame_size
+                )
+            })
+            .collect();
+        ok(lines.join("\n"))
     }
 
     #[tool(description = "List breakpoints and watchpoints with their hit counts.")]

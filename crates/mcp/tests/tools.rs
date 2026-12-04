@@ -99,6 +99,19 @@ async fn tools_drive_the_emulator() {
     let id = list.split_whitespace().next().unwrap().to_string();
     call(&client, "nds_remove_breakpoint", json!({ "id": id.parse::<u64>().unwrap() })).await;
 
+    let (stack, error) = call(&client, "nds_call_stack", json!({})).await;
+    assert!(!error && stack.starts_with("#0 pc ffff0018"), "{stack}");
+    let (text, error) = call(
+        &client,
+        "nds_set_breakpoint",
+        json!({ "address": "0x02000000", "condition": "r0 == 1 && u8[main-ram:0] < 2" }),
+    )
+    .await;
+    assert!(!error && text.contains("if r0 == 1"), "{text}");
+    let (text, error) =
+        call(&client, "nds_set_breakpoint", json!({ "address": "0", "condition": "r0 ==" })).await;
+    assert!(error && text.contains("InvalidArgument"), "{text}");
+
     let (step, _) = call(&client, "nds_step", json!({ "count": 2 })).await;
     assert!(step.starts_with("arm9 stepped"), "{step}");
 

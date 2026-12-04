@@ -33,7 +33,7 @@ GBATEK, with PX86-NintendoDS (our C# DS emulator) as the closest reference.
 | `video` ✱ | `nds-video` | VRAM banking, the 2D engines, display capture, the 3D geometry engine and rasterizer |
 | `spu` | `nds-spu` | Sound channels, capture, mixing |
 | `wifi` | `nds-wifi` | The wireless MAC/BB/RF registers, local and online play |
-| `debug` ✱ | `nds-debug` | The debugger engine: execution control per CPU, breakpoints, memory spaces, registers, disassembly with control flow, watchpoints |
+| `debug` ✱ | `nds-debug` | The debugger engine: execution control per CPU, breakpoints, memory spaces, registers, disassembly with control flow, watchpoints, conditions, call stacks |
 | `debug-server` ✱ | `nds-debug-server` | The opt-in gRPC server over `nds-debug`: the Console Debug Protocol (`proto/consoledbg/v1`) |
 | `mcp` ✱ | `nds-mcp` | The emulator MCP server (`nds mcp`): debugger tools for AI assistants over stdio, a client of the debug server |
 | `frontend` ✱ | `nds` | The CLI: `nds info`, `nds disasm`, `nds run` (headless, `--screenshot`, `--debug-server`), `nds mcp`; later the window |

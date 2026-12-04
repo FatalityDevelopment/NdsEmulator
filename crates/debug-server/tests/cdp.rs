@@ -18,7 +18,7 @@ use nds_debug_server::{
         self as cdp, breakpoints_client::BreakpointsClient, code_client::CodeClient,
         execution_client::ExecutionClient, input_client::InputClient, media_client::MediaClient,
         memory_client::MemoryClient, registers_client::RegistersClient,
-        session_client::SessionClient, target_client::TargetClient,
+        session_client::SessionClient, target_client::TargetClient, threads_client::ThreadsClient,
     },
 };
 use tokio_stream::StreamExt;
@@ -323,5 +323,79 @@ async fn watchpoints_report_the_access() {
         assert_eq!(error.code(), tonic::Code::InvalidArgument);
     }
     breakpoints.remove(cdp::RemoveBreakpointRequest { id: set.id }).await.unwrap();
+    execution.resume(cdp::ResumeRequest {}).await.unwrap();
+}
+
+#[tokio::test]
+async fn conditions_step_out_and_call_stacks() {
+    let running = start();
+    let channel = channel(running.addr).await;
+    let mut session = SessionClient::new(channel.clone());
+    let mut breakpoints = BreakpointsClient::new(channel.clone());
+    let mut execution = ExecutionClient::new(channel.clone());
+    let mut threads = ThreadsClient::new(channel.clone());
+    let mut target = TargetClient::new(channel.clone());
+    let description = target.describe(cdp::DescribeRequest {}).await.unwrap().into_inner();
+    for capability in ["breakpoints.condition", "execution.step-out", "call-stack"] {
+        assert!(description.capabilities.iter().any(|c| c == capability), "{capability}");
+    }
+
+    let breakpoint = |condition: &str| cdp::SetBreakpointRequest {
+        breakpoint: Some(cdp::Breakpoint {
+            kind: cdp::BreakpointKind::Execute.into(),
+            cpu: "arm9".into(),
+            address: Some(cdp::Address { space: "arm9".into(), address: 0xFFFF_0018 }),
+            condition: condition.into(),
+            enabled: true,
+            ..Default::default()
+        }),
+    };
+    let bad = breakpoints.set(breakpoint("r0 ==")).await.unwrap_err();
+    assert_eq!(bad.code(), tonic::Code::InvalidArgument);
+    let bad = breakpoints.set(breakpoint("nope == 1")).await.unwrap_err();
+    assert!(bad.message().contains("nope"), "{}", bad.message());
+
+    // The IRQ vector, taken only in IRQ mode (it always is): the condition
+    // is checked and echoed.
+    let mut events = session.events(cdp::EventsRequest { after: 0 }).await.unwrap().into_inner();
+    let set = breakpoints
+        .set(breakpoint("(cpsr & 0x1f) == 0x12 && pc == 0xffff0018"))
+        .await
+        .unwrap()
+        .into_inner()
+        .breakpoint
+        .unwrap();
+    assert_eq!(set.condition, "(cpsr & 0x1f) == 0x12 && pc == 0xffff0018");
+    let paused = loop {
+        let event = tokio::time::timeout(Duration::from_secs(10), events.next())
+            .await
+            .expect("no event")
+            .unwrap()
+            .unwrap();
+        if let Some(cdp::event::Kind::Paused(pause)) = event.kind {
+            break pause;
+        }
+    };
+    assert_eq!(paused.breakpoint_id, Some(set.id));
+    breakpoints.remove(cdp::RemoveBreakpointRequest { id: set.id }).await.unwrap();
+
+    let stack = threads
+        .call_stack(cdp::CallStackRequest { cpu: "arm9".into(), thread: String::new() })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(stack.frames[0].pc, 0xFFFF_0018);
+    let listed = threads.list(cdp::ListThreadsRequest { cpu: "arm7".into() }).await.unwrap();
+    assert!(listed.into_inner().threads.is_empty());
+
+    // Out of the vector: it has no prologue and `lr` is the interrupted
+    // code's, not a call's return, so step out refuses or runs to a return.
+    let out = execution
+        .step(cdp::StepRequest { cpu: "arm9".into(), kind: cdp::StepKind::Out.into(), count: 1 })
+        .await;
+    match out {
+        Ok(reply) => assert!(reply.into_inner().pause.is_some()),
+        Err(status) => assert_eq!(status.code(), tonic::Code::FailedPrecondition),
+    }
     execution.resume(cdp::ResumeRequest {}).await.unwrap();
 }
