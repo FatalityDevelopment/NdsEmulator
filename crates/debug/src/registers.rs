@@ -194,8 +194,9 @@ pub fn find(cpu: Cpu, name: &str) -> Option<&'static Register> {
         .find(|r| r.id == name || r.aliases.contains(&name))
 }
 
-/// Reads register `id` (see [`find`]) of `cpu`. `None` for SPSR in User
-/// and System mode, which have none, and for unknown ids.
+/// Reads register `id` (see [`find`]) of `cpu`; `None` for unknown ids.
+/// User and System mode have no SPSR: it reads as the CPSR there, as the
+/// CPU's own MRS does.
 #[must_use]
 pub fn read(nds: &Nds, cpu: Cpu, id: &str) -> Option<u32> {
     let arm = cpu.arm(nds);
@@ -203,7 +204,7 @@ pub fn read(nds: &Nds, cpu: Cpu, id: &str) -> Option<u32> {
     Some(match register.id {
         "pc" => arm.pc(),
         "cpsr" => arm.cpsr().0,
-        "spsr" => arm.spsr()?.0,
+        "spsr" => arm.spsr().unwrap_or(arm.cpsr()).0,
         "control" => arm.cp15().read(1, 0, 0),
         "dtcm" => arm.cp15().read(9, 1, 0),
         "itcm" => arm.cp15().read(9, 1, 1),
@@ -262,9 +263,11 @@ mod tests {
         assert_eq!(nds.arm9.reg(5), 5);
         assert!(write(&mut nds, Cpu::Arm9, "pc", 0x0200_0001));
         assert_eq!(read(&nds, Cpu::Arm9, "r15"), Some(0x0200_0000));
-        // System mode has no SPSR; CP15 is read-only and ARM9-only.
+        // System mode has no SPSR: it reads as the CPSR and ignores writes.
+        // CP15 is read-only and ARM9-only.
         assert!(write(&mut nds, Cpu::Arm9, "cpsr", 0x1F));
-        assert_eq!(read(&nds, Cpu::Arm9, "spsr"), None);
+        assert!(write(&mut nds, Cpu::Arm9, "spsr", 0x13));
+        assert_eq!(read(&nds, Cpu::Arm9, "spsr"), Some(0x1F));
         assert!(!write(&mut nds, Cpu::Arm9, "control", 0));
         assert!(read(&nds, Cpu::Arm9, "control").is_some());
         assert_eq!(read(&nds, Cpu::Arm7, "control"), None);
@@ -272,13 +275,16 @@ mod tests {
     }
 
     #[test]
-    fn every_register_reads() {
-        let mut nds = Nds::new();
-        nds.arm9.set_cpsr(0x13);
-        nds.arm7.set_cpsr(0x13);
-        for cpu in Cpu::ALL {
-            for register in groups(cpu).iter().flat_map(|g| g.registers) {
-                assert!(read(&nds, cpu, register.id).is_some(), "{}", register.id);
+    fn every_register_reads_in_every_mode() {
+        // Supervisor has an SPSR; System has none (a debugger still gets one).
+        for mode in [0x13, 0x1F] {
+            let mut nds = Nds::new();
+            nds.arm9.set_cpsr(mode);
+            nds.arm7.set_cpsr(mode);
+            for cpu in Cpu::ALL {
+                for register in groups(cpu).iter().flat_map(|g| g.registers) {
+                    assert!(read(&nds, cpu, register.id).is_some(), "{mode:#x} {}", register.id);
+                }
             }
         }
     }
