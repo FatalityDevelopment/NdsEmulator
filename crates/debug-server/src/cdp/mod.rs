@@ -12,7 +12,7 @@ mod media;
 
 use std::{path::PathBuf, sync::Arc, sync::atomic::Ordering};
 
-use nds_debug::{Cpu, DebugError, Event, Pause, StopReason};
+use nds_debug::{Cpu, DebugError, Event, Pause, StopReason, WatchHit};
 use tokio_stream::{
     StreamExt, wrappers::BroadcastStream, wrappers::errors::BroadcastStreamRecvError,
 };
@@ -54,8 +54,9 @@ const SERVICES: [&str; 9] = [
 
 /// Optional features implemented (see the protocol's capabilities.md).
 /// Every one holds for both CPUs.
-pub(crate) const CAPABILITIES: [&str; 10] = [
+pub(crate) const CAPABILITIES: [&str; 11] = [
     "breakpoints.exec",
+    "breakpoints.memory",
     "breakpoints.log",
     "execution.step-over",
     "execution.run-to",
@@ -116,6 +117,7 @@ pub(crate) fn debug_error(error: DebugError) -> Status {
     match error {
         DebugError::NotPaused => Status::failed_precondition(error.to_string()),
         DebugError::NoSuchBreakpoint(_) => Status::not_found(error.to_string()),
+        DebugError::BadBreakpoint(_) => Status::invalid_argument(error.to_string()),
     }
 }
 
@@ -123,6 +125,7 @@ pub(crate) fn pause_info(pause: &Pause) -> cdp::PauseInfo {
     let (reason, breakpoint_id) = match pause.reason {
         StopReason::Requested => (cdp::PauseReason::Requested, None),
         StopReason::Breakpoint(id) => (cdp::PauseReason::Breakpoint, Some(id)),
+        StopReason::Watchpoint(id) => (cdp::PauseReason::Watchpoint, Some(id)),
         StopReason::Step => (cdp::PauseReason::Step, None),
         StopReason::RunTo => (cdp::PauseReason::RunTo, None),
         StopReason::FrameAdvance => (cdp::PauseReason::FrameAdvance, None),
@@ -135,8 +138,25 @@ pub(crate) fn pause_info(pause: &Pause) -> cdp::PauseInfo {
             .map(|c| (c.id().to_string(), u64::from(pause.pcs[c.index()])))
             .collect(),
         breakpoint_id,
-        access: None,
+        access: pause.access.as_ref().map(memory_access),
         message: pause.message.clone(),
+    }
+}
+
+/// A watchpoint hit as CDP's: the address on the accessing CPU's bus.
+fn memory_access(hit: &WatchHit) -> cdp::MemoryAccess {
+    let value = hit.access.value;
+    let bytes = value.to_le_bytes()[..usize::from(hit.access.size)].to_vec();
+    cdp::MemoryAccess {
+        address: Some(cdp::Address {
+            space: hit.cpu.id().into(),
+            address: u64::from(hit.access.address),
+        }),
+        length: u32::from(hit.access.size),
+        write: hit.access.write,
+        value: Some(cdp::Value { bytes, u64: Some(u64::from(value)) }),
+        cpu: hit.cpu.id().into(),
+        pc: u64::from(hit.pc),
     }
 }
 
@@ -146,13 +166,13 @@ pub(crate) fn event_kind(event: &Event) -> event::Kind {
     match event {
         Event::Paused(pause) => event::Kind::Paused(pause_info(pause)),
         Event::Resumed => event::Kind::Resumed(cdp::Resumed {}),
-        Event::Logged { id, cpu, pc, message } => {
+        Event::Logged { id, cpu, pc, message, access } => {
             event::Kind::BreakpointLogged(cdp::BreakpointLogged {
                 breakpoint_id: *id,
                 cpu: cpu.id().into(),
                 pc: u64::from(*pc),
                 message: message.clone(),
-                access: None,
+                access: access.as_ref().map(memory_access),
             })
         }
     }
@@ -351,6 +371,7 @@ impl Execution for Cdp {
                         cpu: Some(cpu),
                         pcs: pcs_now(m),
                         message: "the call has not returned yet; it pauses when it does".into(),
+                        access: None,
                     }))
                 })
                 .await?

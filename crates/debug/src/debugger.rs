@@ -1,12 +1,18 @@
-//! Execution control and breakpoints.
+//! Execution control, breakpoints and watchpoints.
 //!
 //! The debugger runs the console on behalf of clients. With nothing armed
-//! (no breakpoint, run-to address or step) [`Debugger::run`] runs the
-//! console's plain slices; otherwise each slice goes through a probe that
-//! looks at every instruction before it runs and stops the console there
-//! when a client asked. A stop leaves the console exactly before that
-//! instruction: resuming finishes the slice it was in, so debugging changes
-//! no timing.
+//! (no breakpoint, watchpoint, run-to address or step) [`Debugger::run`]
+//! runs the console's plain slices; otherwise each slice goes through a
+//! probe that looks at every instruction before it runs and stops the
+//! console there when a client asked. A stop leaves the console exactly
+//! before that instruction: resuming finishes the slice it was in, so
+//! debugging changes no timing.
+//!
+//! While watchpoints exist the probe also sees each instruction's memory
+//! accesses, and a watchpoint hit stops the console after the instruction
+//! that made the access. Main RAM's mirrors count as main RAM, so a
+//! watchpoint on `0x0200_1000` sees an access at `0x0240_1000` too.
+//! Accesses by DMA and the HLE BIOS are not seen.
 //!
 //! Stepping, stepping over a call and frame advance run to completion
 //! inside the call (with a budget, so a CPU halted with no interrupt to
@@ -16,7 +22,7 @@
 use std::collections::BTreeMap;
 
 use nds_arm::Arm;
-use nds_system::{Nds, Probe, lcd::FRAME_CYCLES, scheduler::ARM9_CLOCK};
+use nds_system::{Access, Nds, Probe, lcd::FRAME_CYCLES, scheduler::ARM9_CLOCK};
 
 use crate::{Cpu, disasm};
 
@@ -38,15 +44,34 @@ pub enum Action {
     Log,
 }
 
-/// An execution breakpoint.
+/// What a breakpoint watches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Running the instruction at its address.
+    Execute,
+    /// Reads of its range.
+    Read,
+    /// Writes to its range.
+    Write,
+    /// Reads and writes.
+    Access,
+}
+
+/// A breakpoint or watchpoint.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Breakpoint {
     /// Assigned by [`Debugger::set_breakpoint`].
     pub id: u64,
-    /// The CPU whose instruction it is.
-    pub cpu: Cpu,
-    /// The instruction's address.
+    /// What it watches.
+    pub kind: Kind,
+    /// The CPU: whose instruction (execute), or whose accesses (`None`:
+    /// either CPU's; watchpoints only).
+    pub cpu: Option<Cpu>,
+    /// The instruction's address, or the watched range's start, on the
+    /// CPU's bus.
     pub address: u32,
+    /// Watchpoints: the range's length in bytes.
+    pub length: u32,
     /// Whether it is checked.
     pub enabled: bool,
     /// Removed after its first hit.
@@ -57,21 +82,24 @@ pub struct Breakpoint {
     pub hit_target: u64,
     /// What a hit does.
     pub action: Action,
-    /// For [`Action::Log`]: the message, with `{r0}`…`{r15}`, `{sp}`,
-    /// `{lr}`, `{pc}` and `{cpsr}` replaced by their values.
+    /// For [`Action::Log`]: the message. Breakpoints replace `{r0}`…`{r15}`,
+    /// `{sp}`, `{lr}`, `{pc}` and `{cpsr}` with their values; watchpoints
+    /// `{pc}`, `{address}`, `{value}` and `{size}`.
     pub log_format: String,
     /// A name for lists.
     pub label: String,
 }
 
 impl Breakpoint {
-    /// A pausing breakpoint on `cpu` at `address`.
+    /// A pausing execution breakpoint on `cpu` at `address`.
     #[must_use]
     pub fn new(cpu: Cpu, address: u32) -> Self {
         Self {
             id: 0,
-            cpu,
+            kind: Kind::Execute,
+            cpu: Some(cpu),
             address,
+            length: 0,
             enabled: true,
             temporary: false,
             hits: 0,
@@ -81,6 +109,46 @@ impl Breakpoint {
             label: String::new(),
         }
     }
+
+    /// A pausing watchpoint on `length` bytes from `address`, for `cpu`'s
+    /// accesses (`None`: either CPU's).
+    #[must_use]
+    pub fn watch(kind: Kind, cpu: Option<Cpu>, address: u32, length: u32) -> Self {
+        Self { kind, cpu, length, ..Self::new(Cpu::Arm9, address) }
+    }
+
+    /// Whether `access` by `cpu` hits this watchpoint.
+    fn watches(&self, cpu: Cpu, access: &Access) -> bool {
+        let kind = match self.kind {
+            Kind::Execute => false,
+            Kind::Read => !access.write,
+            Kind::Write => access.write,
+            Kind::Access => true,
+        };
+        let start = u64::from(canonical(self.address));
+        let at = u64::from(canonical(access.address));
+        kind && self.enabled
+            && self.cpu.is_none_or(|c| c == cpu)
+            && at < start + u64::from(self.length)
+            && start < at + u64::from(access.size)
+    }
+}
+
+/// An address with main RAM's mirrors folded onto `0x0200_0000`–`0x023F_FFFF`
+/// (the same on both CPUs).
+fn canonical(address: u32) -> u32 {
+    if address >> 24 == 0x02 { 0x0200_0000 | (address & 0x3F_FFFF) } else { address }
+}
+
+/// A memory access that hit a watchpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WatchHit {
+    /// The CPU that made it.
+    pub cpu: Cpu,
+    /// The instruction that made it.
+    pub pc: u32,
+    /// The access.
+    pub access: Access,
 }
 
 /// Why the console paused.
@@ -90,6 +158,8 @@ pub enum StopReason {
     Requested,
     /// A breakpoint (its id) was hit.
     Breakpoint(u64),
+    /// A watchpoint (its id) was hit.
+    Watchpoint(u64),
     /// A step finished.
     Step,
     /// The run-to address was reached.
@@ -109,6 +179,8 @@ pub struct Pause {
     pub pcs: [u32; 2],
     /// More to say (a step that ran out of time).
     pub message: String,
+    /// For a watchpoint: the access that hit it.
+    pub access: Option<WatchHit>,
 }
 
 /// Something clients are told about.
@@ -118,7 +190,7 @@ pub enum Event {
     Paused(Pause),
     /// The console runs again.
     Resumed,
-    /// A logging breakpoint was hit.
+    /// A logging breakpoint or watchpoint was hit.
     Logged {
         /// The breakpoint.
         id: u64,
@@ -128,6 +200,8 @@ pub enum Event {
         pc: u32,
         /// Its formatted message.
         message: String,
+        /// For a watchpoint: the access.
+        access: Option<WatchHit>,
     },
 }
 
@@ -138,6 +212,8 @@ pub enum DebugError {
     NotPaused,
     /// No breakpoint has this id.
     NoSuchBreakpoint(u64),
+    /// The breakpoint cannot be set: what is wrong with it.
+    BadBreakpoint(&'static str),
 }
 
 impl std::fmt::Display for DebugError {
@@ -145,11 +221,27 @@ impl std::fmt::Display for DebugError {
         match self {
             Self::NotPaused => f.write_str("execution is not paused"),
             Self::NoSuchBreakpoint(id) => write!(f, "no breakpoint {id}"),
+            Self::BadBreakpoint(why) => f.write_str(why),
         }
     }
 }
 
 impl std::error::Error for DebugError {}
+
+/// What stopped the console, before it becomes a [`Pause`].
+#[derive(Clone, Debug)]
+struct Stop {
+    reason: StopReason,
+    cpu: Option<Cpu>,
+    message: String,
+    access: Option<WatchHit>,
+}
+
+impl Stop {
+    fn new(reason: StopReason, cpu: Option<Cpu>) -> Self {
+        Self { reason, cpu, message: String::new(), access: None }
+    }
+}
 
 /// Emulated time since power-on, in nanoseconds.
 #[must_use]
@@ -162,8 +254,12 @@ pub fn emulated_ns(nds: &Nds) -> u64 {
 pub struct Debugger {
     paused: Option<Pause>,
     breakpoints: BTreeMap<u64, Breakpoint>,
-    /// Breakpoint ids by address, per CPU.
+    /// Execution breakpoint ids by address, per CPU.
     by_address: [BTreeMap<u32, Vec<u64>>; 2],
+    /// Watchpoint ids.
+    watches: Vec<u64>,
+    /// A watchpoint hit in the instruction that just ran.
+    watch_stop: Option<Stop>,
     /// One-shot stops (run to, step over), per CPU.
     run_to: [Option<u32>; 2],
     /// Instructions left to run before a step stops, per CPU.
@@ -202,10 +298,12 @@ impl Debugger {
             || self.steps.iter().any(Option::is_some)
     }
 
-    fn stop(&mut self, nds: &Nds, reason: StopReason, cpu: Option<Cpu>, message: String) -> Pause {
+    fn stop(&mut self, nds: &Nds, stop: Stop) -> Pause {
         self.run_to = [None; 2];
         self.steps = [None; 2];
-        let pause = Pause { reason, cpu, pcs: pcs(nds), message };
+        self.watch_stop = None;
+        let Stop { reason, cpu, message, access } = stop;
+        let pause = Pause { reason, cpu, pcs: pcs(nds), message, access };
         self.paused = Some(pause.clone());
         self.events.push(Event::Paused(pause.clone()));
         pause
@@ -242,9 +340,8 @@ impl Debugger {
             }
             let mut check = Check { debugger: self, stop: None };
             if nds.run_slice_probed(&mut check).is_some() {
-                let (reason, cpu, message) =
-                    check.stop.take().unwrap_or((StopReason::Requested, None, String::new()));
-                self.stop(nds, reason, cpu, message);
+                let stop = check.stop.take().unwrap_or(Stop::new(StopReason::Requested, None));
+                self.stop(nds, stop);
                 return true;
             }
         }
@@ -255,7 +352,7 @@ impl Debugger {
     pub fn pause(&mut self, nds: &Nds) -> Pause {
         match &self.paused {
             Some(pause) => pause.clone(),
-            None => self.stop(nds, StopReason::Requested, None, String::new()),
+            None => self.stop(nds, Stop::new(StopReason::Requested, None)),
         }
     }
 
@@ -278,7 +375,7 @@ impl Debugger {
         let frames = nds.frames();
         if !self.run_checked(nds, nds.now() + STEP_BUDGET, frames + 3) {
             let message = format!("the {} is halted, waiting for an interrupt", cpu.id());
-            self.stop(nds, StopReason::Step, Some(cpu), message);
+            self.stop(nds, Stop { message, ..Stop::new(StopReason::Step, Some(cpu)) });
         }
         Ok(self.paused.clone().unwrap_or_else(|| unreachable_pause(nds)))
     }
@@ -331,7 +428,7 @@ impl Debugger {
         }
         let end = nds.frames() + u64::from(count.clamp(1, MAX_FRAME_ADVANCE));
         if !self.run_checked(nds, u64::MAX, end) {
-            self.stop(nds, StopReason::FrameAdvance, None, String::new());
+            self.stop(nds, Stop::new(StopReason::FrameAdvance, None));
         }
         self.paused.clone().unwrap_or_else(|| unreachable_pause(nds))
     }
@@ -342,6 +439,7 @@ impl Debugger {
         self.run_to = [None; 2];
         self.steps = [None; 2];
         self.skip = [None; 2];
+        self.watch_stop = None;
         if let Some(pause) = &mut self.paused {
             pause.pcs = pcs(nds);
         }
@@ -349,29 +447,47 @@ impl Debugger {
 
     // ── Breakpoints ─────────────────────────────────────────────────────
 
-    /// Adds a breakpoint (its `id` and `hits` are ignored) and returns it
-    /// as set.
-    pub fn set_breakpoint(&mut self, mut breakpoint: Breakpoint) -> Breakpoint {
+    /// Adds a breakpoint or watchpoint (its `id` and `hits` are ignored)
+    /// and returns it as set.
+    pub fn set_breakpoint(&mut self, mut breakpoint: Breakpoint) -> Result<Breakpoint, DebugError> {
+        match (breakpoint.kind, breakpoint.cpu) {
+            (Kind::Execute, None) => {
+                return Err(DebugError::BadBreakpoint("an execution breakpoint needs a CPU"));
+            }
+            (Kind::Execute, Some(_)) => {}
+            _ if breakpoint.length == 0 => {
+                return Err(DebugError::BadBreakpoint("a watchpoint needs a length"));
+            }
+            _ => {}
+        }
         self.next_id += 1;
         breakpoint.id = self.next_id;
         breakpoint.hits = 0;
-        self.by_address[breakpoint.cpu.index()]
-            .entry(breakpoint.address)
-            .or_default()
-            .push(breakpoint.id);
+        match breakpoint.cpu {
+            Some(cpu) if breakpoint.kind == Kind::Execute => self.by_address[cpu.index()]
+                .entry(breakpoint.address)
+                .or_default()
+                .push(breakpoint.id),
+            _ => self.watches.push(breakpoint.id),
+        }
         self.breakpoints.insert(breakpoint.id, breakpoint.clone());
-        breakpoint
+        Ok(breakpoint)
     }
 
-    /// Removes a breakpoint.
+    /// Removes a breakpoint or watchpoint.
     pub fn remove_breakpoint(&mut self, id: u64) -> Result<(), DebugError> {
         let breakpoint = self.breakpoints.remove(&id).ok_or(DebugError::NoSuchBreakpoint(id))?;
-        let by_address = &mut self.by_address[breakpoint.cpu.index()];
-        if let Some(ids) = by_address.get_mut(&breakpoint.address) {
-            ids.retain(|&other| other != id);
-            if ids.is_empty() {
-                by_address.remove(&breakpoint.address);
+        match breakpoint.cpu {
+            Some(cpu) if breakpoint.kind == Kind::Execute => {
+                let by_address = &mut self.by_address[cpu.index()];
+                if let Some(ids) = by_address.get_mut(&breakpoint.address) {
+                    ids.retain(|&other| other != id);
+                    if ids.is_empty() {
+                        by_address.remove(&breakpoint.address);
+                    }
+                }
             }
+            _ => self.watches.retain(|&other| other != id),
         }
         Ok(())
     }
@@ -389,13 +505,13 @@ impl Debugger {
     }
 
     /// Checks `cpu`'s next instruction; what stops there, if anything.
-    fn check(&mut self, cpu: Cpu, arm: &Arm) -> Option<(StopReason, Option<Cpu>, String)> {
+    fn check(&mut self, cpu: Cpu, arm: &Arm) -> Option<Stop> {
         let c = cpu.index();
         let pc = arm.pc();
         let skip = self.skip[c].take() == Some(pc);
         if let Some(left) = self.steps[c] {
             if left == 0 {
-                return Some((StopReason::Step, Some(cpu), String::new()));
+                return Some(Stop::new(StopReason::Step, Some(cpu)));
             }
             self.steps[c] = Some(left - 1);
         }
@@ -403,43 +519,90 @@ impl Debugger {
             return None;
         }
         if self.run_to[c] == Some(pc) {
-            return Some((StopReason::RunTo, Some(cpu), String::new()));
+            return Some(Stop::new(StopReason::RunTo, Some(cpu)));
         }
         let ids = self.by_address[c].get(&pc)?.clone();
         let mut stop = None;
         for id in ids {
-            let Some(breakpoint) = self.breakpoints.get_mut(&id) else { continue };
-            if !breakpoint.enabled {
-                continue;
-            }
-            breakpoint.hits += 1;
-            if breakpoint.hit_target != 0 && breakpoint.hits != breakpoint.hit_target {
-                continue;
-            }
+            let Some(breakpoint) = self.hit(id) else { continue };
             match breakpoint.action {
                 Action::Pause => stop = stop.or(Some(id)),
                 Action::Log => {
                     let message = format_log(&breakpoint.log_format, arm);
-                    self.events.push(Event::Logged { id, cpu, pc, message });
+                    self.events.push(Event::Logged { id, cpu, pc, message, access: None });
                 }
             }
-            if breakpoint.temporary {
-                let _ = self.remove_breakpoint(id);
+        }
+        stop.map(|id| Stop::new(StopReason::Breakpoint(id), Some(cpu)))
+    }
+
+    /// Counts a hit of enabled breakpoint `id`; returns it when it acts on
+    /// this hit (removing it if temporary).
+    fn hit(&mut self, id: u64) -> Option<Breakpoint> {
+        let breakpoint = self.breakpoints.get_mut(&id)?;
+        if !breakpoint.enabled {
+            return None;
+        }
+        breakpoint.hits += 1;
+        if breakpoint.hit_target != 0 && breakpoint.hits != breakpoint.hit_target {
+            return None;
+        }
+        let breakpoint = breakpoint.clone();
+        if breakpoint.temporary {
+            let _ = self.remove_breakpoint(id);
+        }
+        Some(breakpoint)
+    }
+
+    /// Checks an access by the instruction at `pc` against the watchpoints.
+    fn check_access(&mut self, cpu: Cpu, pc: u32, access: Access) {
+        let hits: Vec<u64> = self
+            .watches
+            .iter()
+            .copied()
+            .filter(|id| self.breakpoints.get(id).is_some_and(|w| w.watches(cpu, &access)))
+            .collect();
+        for id in hits {
+            let Some(watch) = self.hit(id) else { continue };
+            let hit = WatchHit { cpu, pc, access };
+            match watch.action {
+                Action::Pause => {
+                    if self.watch_stop.is_none() {
+                        let stop = Stop::new(StopReason::Watchpoint(id), Some(cpu));
+                        self.watch_stop = Some(Stop { access: Some(hit), ..stop });
+                    }
+                }
+                Action::Log => {
+                    let message = format_access(&watch.log_format, &hit);
+                    self.events.push(Event::Logged { id, cpu, pc, message, access: Some(hit) });
+                }
             }
         }
-        stop.map(|id| (StopReason::Breakpoint(id), Some(cpu), String::new()))
     }
 }
 
 /// The probe: the debugger's checks, and what stopped the console.
 struct Check<'a> {
     debugger: &'a mut Debugger,
-    stop: Option<(StopReason, Option<Cpu>, String)>,
+    stop: Option<Stop>,
 }
 
 impl Probe for Check<'_> {
     fn stop(&mut self, cpu: usize, arm: &Arm) -> bool {
         self.stop = self.debugger.check(Cpu::from_index(cpu), arm);
+        self.stop.is_some()
+    }
+
+    fn watching(&self) -> bool {
+        !self.debugger.watches.is_empty()
+    }
+
+    fn access(&mut self, cpu: usize, pc: u32, access: Access) {
+        self.debugger.check_access(Cpu::from_index(cpu), pc, access);
+    }
+
+    fn stop_after(&mut self, _: usize, _: &Arm) -> bool {
+        self.stop = self.debugger.watch_stop.take();
         self.stop.is_some()
     }
 }
@@ -450,7 +613,8 @@ fn pcs(nds: &Nds) -> [u32; 2] {
 
 /// A pause that should exist; stands in if it does not.
 fn unreachable_pause(nds: &Nds) -> Pause {
-    Pause { reason: StopReason::Requested, cpu: None, pcs: pcs(nds), message: String::new() }
+    let Stop { reason, cpu, message, access } = Stop::new(StopReason::Requested, None);
+    Pause { reason, cpu, pcs: pcs(nds), message, access }
 }
 
 /// Replaces `{r0}`…`{r15}`, `{sp}`, `{lr}`, `{pc}` and `{cpsr}` with their
@@ -489,6 +653,24 @@ fn format_log(format: &str, arm: &Arm) -> String {
     out
 }
 
+/// Replaces `{pc}`, `{address}`, `{value}` (8 hex digits) and `{size}` in
+/// a watchpoint's log message.
+fn format_access(format: &str, hit: &WatchHit) -> String {
+    let access = &hit.access;
+    if format.is_empty() {
+        let verb = if access.write { "write" } else { "read" };
+        return format!(
+            "{verb} of {} bytes at 0x{:08X} = 0x{:X} by 0x{:08X}",
+            access.size, access.address, access.value, hit.pc
+        );
+    }
+    format
+        .replace("{pc}", &format!("{:08X}", hit.pc))
+        .replace("{address}", &format!("{:08X}", access.address))
+        .replace("{value}", &format!("{:08X}", access.value))
+        .replace("{size}", &access.size.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use nds_arm::Model;
@@ -510,8 +692,8 @@ mod tests {
     #[test]
     fn breakpoints_are_added_and_removed() {
         let mut debugger = Debugger::new();
-        let a = debugger.set_breakpoint(Breakpoint::new(Cpu::Arm9, 0x100));
-        let b = debugger.set_breakpoint(Breakpoint::new(Cpu::Arm9, 0x100));
+        let a = debugger.set_breakpoint(Breakpoint::new(Cpu::Arm9, 0x100)).unwrap();
+        let b = debugger.set_breakpoint(Breakpoint::new(Cpu::Arm9, 0x100)).unwrap();
         assert_ne!(a.id, b.id);
         assert!(debugger.armed());
         debugger.remove_breakpoint(a.id).unwrap();
@@ -520,5 +702,29 @@ mod tests {
         debugger.remove_breakpoint(b.id).unwrap();
         assert!(debugger.by_address[0].is_empty());
         assert!(!debugger.armed());
+    }
+
+    #[test]
+    fn watchpoints_match_ranges_kinds_cpus_and_mirrors() {
+        let access = |address, size, write| Access { address, size, write, value: 0 };
+        let w = Breakpoint::watch(Kind::Write, Some(Cpu::Arm9), 0x0200_1000, 4);
+        assert!(w.watches(Cpu::Arm9, &access(0x0200_1000, 4, true)));
+        assert!(w.watches(Cpu::Arm9, &access(0x0200_0FFE, 4, true)), "overlaps the start");
+        assert!(w.watches(Cpu::Arm9, &access(0x0240_1003, 1, true)), "a mirror");
+        assert!(!w.watches(Cpu::Arm9, &access(0x0200_1004, 4, true)));
+        assert!(!w.watches(Cpu::Arm9, &access(0x0200_1000, 4, false)), "a read");
+        assert!(!w.watches(Cpu::Arm7, &access(0x0200_1000, 4, true)), "the other CPU");
+        let any = Breakpoint::watch(Kind::Access, None, 0x0200_1000, 1);
+        assert!(any.watches(Cpu::Arm7, &access(0x0200_1000, 2, false)));
+
+        let mut debugger = Debugger::new();
+        let bad = Breakpoint::watch(Kind::Read, None, 0, 0);
+        assert!(debugger.set_breakpoint(bad).is_err());
+        let bad = Breakpoint { cpu: None, ..Breakpoint::new(Cpu::Arm9, 0) };
+        assert!(debugger.set_breakpoint(bad).is_err());
+        let id = debugger.set_breakpoint(any).unwrap().id;
+        assert_eq!(debugger.watches, [id]);
+        debugger.remove_breakpoint(id).unwrap();
+        assert!(debugger.watches.is_empty());
     }
 }

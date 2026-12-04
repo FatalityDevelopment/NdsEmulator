@@ -261,3 +261,67 @@ async fn frames_screenshots_and_input() {
     assert_eq!(wrong.unwrap_err().code(), tonic::Code::InvalidArgument);
     input.release(cdp::ReleaseInputRequest { port: String::new() }).await.unwrap();
 }
+
+#[tokio::test]
+async fn watchpoints_report_the_access() {
+    let running = start();
+    let channel = channel(running.addr).await;
+    let mut session = SessionClient::new(channel.clone());
+    let mut breakpoints = BreakpointsClient::new(channel.clone());
+    let mut execution = ExecutionClient::new(channel.clone());
+    let mut events = session.events(cdp::EventsRequest { after: 0 }).await.unwrap().into_inner();
+
+    // Either CPU writing main RAM stops the console.
+    let set = breakpoints
+        .set(cdp::SetBreakpointRequest {
+            breakpoint: Some(cdp::Breakpoint {
+                kind: cdp::BreakpointKind::Write.into(),
+                address: Some(cdp::Address { space: "main-ram".into(), address: 0 }),
+                length: 0x40_0000,
+                enabled: true,
+                ..Default::default()
+            }),
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .breakpoint
+        .unwrap();
+    assert_eq!(set.kind, cdp::BreakpointKind::Write as i32);
+    assert_eq!((set.cpu.as_str(), set.address.as_ref().unwrap().address), ("", 0x0200_0000));
+    let paused = loop {
+        let event = tokio::time::timeout(Duration::from_secs(10), events.next())
+            .await
+            .expect("no event")
+            .unwrap()
+            .unwrap();
+        if let Some(cdp::event::Kind::Paused(pause)) = event.kind {
+            break pause;
+        }
+    };
+    assert_eq!(paused.reason, cdp::PauseReason::Watchpoint as i32);
+    assert_eq!(paused.breakpoint_id, Some(set.id));
+    let access = paused.access.unwrap();
+    assert!(access.write);
+    assert_eq!(paused.cpu, access.cpu);
+    let address = access.address.unwrap().address;
+    assert_eq!(address >> 24, 0x02, "{address:#x}");
+    assert_eq!(access.value.unwrap().bytes.len(), access.length as usize);
+
+    // A watchpoint needs a length, and either CPU's only on shared addresses.
+    let bad = |length, cpu: &str, space: &str| cdp::SetBreakpointRequest {
+        breakpoint: Some(cdp::Breakpoint {
+            kind: cdp::BreakpointKind::Read.into(),
+            cpu: cpu.into(),
+            address: Some(cdp::Address { space: space.into(), address: 0 }),
+            length,
+            ..Default::default()
+        }),
+    };
+    for request in [bad(0, "arm9", "main-ram"), bad(4, "", "dtcm")] {
+        let error = breakpoints.set(request).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::InvalidArgument);
+    }
+    breakpoints.remove(cdp::RemoveBreakpointRequest { id: set.id }).await.unwrap();
+    execution.resume(cdp::ResumeRequest {}).await.unwrap();
+}

@@ -1,10 +1,10 @@
 //! Breakpoints, Memory, Registers and Code.
 
 use nds_debug::{
-    Action, Breakpoint, Cpu,
+    Action, Breakpoint, Cpu, Kind,
     disasm::{self, Flow, Instruction},
     registers,
-    space::{self, Kind},
+    space::{self, Kind as SpaceKind},
 };
 use tonic::{Request, Response, Status};
 
@@ -22,23 +22,32 @@ const MAX_INSTRUCTIONS: u32 = 4096;
 
 // ── Breakpoints ─────────────────────────────────────────────────────────
 
-/// Where plain memories appear on each CPU's bus, so an address given in
-/// one (a breakpoint in main RAM) names an instruction.
-fn bus_address(cpu: Cpu, address: &cdp::Address) -> Result<u32, Status> {
+/// Where plain memories appear on a CPU's bus, so an address given in one
+/// (a breakpoint in main RAM) names a bus address. Without a CPU (a
+/// watchpoint on either), only the buses and main RAM, which both CPUs
+/// see at the same addresses, can be named.
+fn bus_address(cpu: Option<Cpu>, address: &cdp::Address) -> Result<u32, Status> {
     let offset = u32::try_from(address.address)
         .map_err(|_| Status::invalid_argument("DS addresses are 32-bit"))?;
-    let base: u32 = match (address.space.as_str(), cpu) {
-        ("", _) => 0,
-        (id, cpu) if id == cpu.id() => 0,
+    let space = address.space.as_str();
+    let base: u32 = match (space, cpu) {
+        ("" | "arm9" | "arm7", None) => 0,
+        ("", Some(_)) => 0,
+        (id, Some(cpu)) if id == cpu.id() => 0,
         ("main-ram", _) => 0x0200_0000,
-        ("itcm", Cpu::Arm9) => 0,
-        ("bios9", Cpu::Arm9) => 0xFFFF_0000,
-        ("arm7-wram", Cpu::Arm7) => 0x0380_0000,
-        ("bios7", Cpu::Arm7) => 0,
-        (id, cpu) => {
+        ("itcm", Some(Cpu::Arm9)) => 0,
+        ("bios9", Some(Cpu::Arm9)) => 0xFFFF_0000,
+        ("arm7-wram", Some(Cpu::Arm7)) => 0x0380_0000,
+        ("bios7", Some(Cpu::Arm7)) => 0,
+        (id, Some(cpu)) => {
             return Err(Status::invalid_argument(format!(
-                "space {id:?} is not where the {} runs code",
+                "space {id:?} is not on the {}'s bus",
                 cpu.id()
+            )));
+        }
+        (id, None) => {
+            return Err(Status::invalid_argument(format!(
+                "space {id:?} is not at one address for both CPUs: name a CPU"
             )));
         }
     };
@@ -46,12 +55,22 @@ fn bus_address(cpu: Cpu, address: &cdp::Address) -> Result<u32, Status> {
 }
 
 fn breakpoint_to_wire(b: &Breakpoint) -> cdp::Breakpoint {
+    let cpu = b.cpu.map(Cpu::id).unwrap_or_default();
+    // Either CPU's watchpoints are on main RAM or an address both buses
+    // share; they show as the ARM9's.
+    let space = b.cpu.unwrap_or(Cpu::Arm9).id();
     cdp::Breakpoint {
         id: b.id,
-        kind: cdp::BreakpointKind::Execute.into(),
-        cpu: b.cpu.id().into(),
-        address: Some(cdp::Address { space: b.cpu.id().into(), address: u64::from(b.address) }),
-        length: 0,
+        kind: match b.kind {
+            Kind::Execute => cdp::BreakpointKind::Execute,
+            Kind::Read => cdp::BreakpointKind::Read,
+            Kind::Write => cdp::BreakpointKind::Write,
+            Kind::Access => cdp::BreakpointKind::Access,
+        }
+        .into(),
+        cpu: cpu.into(),
+        address: Some(cdp::Address { space: space.into(), address: u64::from(b.address) }),
+        length: u64::from(b.length),
         condition: String::new(),
         action: match b.action {
             Action::Pause => cdp::BreakpointAction::Pause,
@@ -68,24 +87,38 @@ fn breakpoint_to_wire(b: &Breakpoint) -> cdp::Breakpoint {
 }
 
 fn breakpoint_from_wire(b: cdp::Breakpoint) -> Result<Breakpoint, Status> {
-    match cdp::BreakpointKind::try_from(b.kind) {
-        Ok(cdp::BreakpointKind::Execute | cdp::BreakpointKind::Unspecified) => {}
-        _ => return Err(Status::unimplemented("watchpoints are not available yet")),
-    }
+    let kind = match cdp::BreakpointKind::try_from(b.kind) {
+        Ok(cdp::BreakpointKind::Execute | cdp::BreakpointKind::Unspecified) => Kind::Execute,
+        Ok(cdp::BreakpointKind::Read) => Kind::Read,
+        Ok(cdp::BreakpointKind::Write) => Kind::Write,
+        Ok(cdp::BreakpointKind::Access) => Kind::Access,
+        Err(_) => return Err(Status::invalid_argument("unknown breakpoint kind")),
+    };
     if !b.condition.is_empty() {
         return Err(Status::unimplemented("breakpoint conditions are not available yet"));
     }
     let address = b.address.unwrap_or_default();
-    // Without a CPU, a bus space says which.
-    let cpu = if b.cpu.is_empty() {
-        Cpu::from_id(&address.space).unwrap_or(Cpu::Arm9)
+    let cpu = if !b.cpu.is_empty() {
+        Some(cpu(&b.cpu)?)
+    } else if kind == Kind::Execute {
+        // Without a CPU, a bus space says which.
+        Some(Cpu::from_id(&address.space).unwrap_or(Cpu::Arm9))
     } else {
-        cpu(&b.cpu)?
+        None
+    };
+    let length = match kind {
+        Kind::Execute => 0,
+        _ => u32::try_from(b.length)
+            .ok()
+            .filter(|&l| l > 0)
+            .ok_or_else(|| Status::invalid_argument("a watchpoint needs a length (up to 4 GiB)"))?,
     };
     Ok(Breakpoint {
         id: 0,
+        kind,
         cpu,
         address: bus_address(cpu, &address)?,
+        length,
         enabled: b.enabled,
         temporary: b.temporary,
         hits: 0,
@@ -110,7 +143,11 @@ impl Breakpoints for Cdp {
             .breakpoint
             .ok_or_else(|| Status::invalid_argument("no breakpoint given"))?;
         let breakpoint = breakpoint_from_wire(wire)?;
-        let set = self.host.call(move |m| m.debugger.set_breakpoint(breakpoint)).await?;
+        let set = self
+            .host
+            .call(move |m| m.debugger.set_breakpoint(breakpoint))
+            .await?
+            .map_err(debug_error)?;
         Ok(Response::new(cdp::SetBreakpointReply { breakpoint: Some(breakpoint_to_wire(&set)) }))
     }
 
@@ -394,8 +431,8 @@ impl Code for Cdp {
             Some(address) => {
                 let space =
                     if address.space.is_empty() { cpu.id() } else { address.space.as_str() };
-                if find_space(space)?.kind != Kind::Bus {
-                    bus_address(cpu, address)?
+                if find_space(space)?.kind != SpaceKind::Bus {
+                    bus_address(Some(cpu), address)?
                 } else if space == cpu.id() {
                     u32::try_from(address.address)
                         .map_err(|_| Status::invalid_argument("DS addresses are 32-bit"))?
@@ -450,11 +487,14 @@ mod tests {
     #[test]
     fn breakpoint_addresses_in_memories_map_to_the_bus() {
         let at = |space: &str, address| cdp::Address { space: space.into(), address };
-        assert_eq!(bus_address(Cpu::Arm9, &at("main-ram", 0x10)).unwrap(), 0x0200_0010);
-        assert_eq!(bus_address(Cpu::Arm9, &at("arm9", 0x0200_0010)).unwrap(), 0x0200_0010);
-        assert_eq!(bus_address(Cpu::Arm7, &at("arm7-wram", 4)).unwrap(), 0x0380_0004);
-        assert!(bus_address(Cpu::Arm7, &at("itcm", 0)).is_err());
-        assert!(bus_address(Cpu::Arm9, &at("arm9", 1 << 32)).is_err());
+        let (arm9, arm7) = (Some(Cpu::Arm9), Some(Cpu::Arm7));
+        assert_eq!(bus_address(arm9, &at("main-ram", 0x10)).unwrap(), 0x0200_0010);
+        assert_eq!(bus_address(arm9, &at("arm9", 0x0200_0010)).unwrap(), 0x0200_0010);
+        assert_eq!(bus_address(arm7, &at("arm7-wram", 4)).unwrap(), 0x0380_0004);
+        assert!(bus_address(arm7, &at("itcm", 0)).is_err());
+        assert!(bus_address(arm9, &at("arm9", 1 << 32)).is_err());
+        assert_eq!(bus_address(None, &at("main-ram", 8)).unwrap(), 0x0200_0008);
+        assert!(bus_address(None, &at("dtcm", 0)).is_err());
     }
 
     #[test]
