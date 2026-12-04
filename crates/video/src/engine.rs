@@ -11,7 +11,7 @@
 //! | `0x48`, `0x4A` | WININ, WINOUT |
 //! | `0x4C` | MOSAIC (write-only) |
 //! | `0x50`–`0x54` | BLDCNT, BLDALPHA, BLDY (write-only) |
-//! | `0x60` | DISP3DCNT (A; kept for the 3D engine) |
+//! | `0x60` | DISP3DCNT (A; the 3D engine's, [`crate::Gpu3d`]) |
 //! | `0x64` | DISPCAPCNT (A; stored, capture not emulated yet) |
 //! | `0x6C` | MASTER_BRIGHT: 0–4 factor, 14–15 mode (1 up, 2 down) |
 //!
@@ -46,6 +46,8 @@ pub struct Memory<'a> {
     pub palette: &'a [u8],
     /// This engine's OAM (1 KiB).
     pub oam: &'a [u8],
+    /// The 3D engine, for engine A's BG0.
+    pub gpu3d: Option<&'a crate::Gpu3d>,
 }
 
 impl Memory<'_> {

@@ -31,7 +31,7 @@
 //! "DS I/O Maps".
 
 use nds_arm::{Bus, Cp15};
-use nds_video::{Engine, Memory, vram::Vram};
+use nds_video::{Engine, Gpu3d, Memory, vram::Vram};
 
 use crate::{
     cart::Slot,
@@ -138,6 +138,8 @@ pub struct Hardware {
     /// The 2D engines, A and B (registers at `0x0400_0000` and
     /// `0x0400_1000`).
     pub engines: [Engine; 2],
+    /// The 3D engine (ARM9 `0x0400_0060`, `0x0400_0320`–`0x0400_06A3`).
+    pub gpu3d: Gpu3d,
     /// The sound registers (`0x0400_0400`–`0x0400_051F`), stored until the
     /// SPU exists.
     pub sound_regs: Box<[u8]>,
@@ -205,6 +207,7 @@ impl Hardware {
             oam: memory::zeroed(0x800),
             vram: Vram::new(),
             engines: [Engine::new(true), Engine::new(false)],
+            gpu3d: Gpu3d::new(),
             sound_regs: memory::zeroed(0x120),
             irq: [Irq::default(), Irq::default()],
             scheduler: Scheduler::new(),
@@ -327,6 +330,10 @@ impl Hardware {
                 if self.lcd.vcount == lcd::VISIBLE_LINES {
                     self.lcd.frames += 1;
                     self.engines.iter_mut().for_each(Engine::vblank);
+                    // POWCNT1 bits 2 and 3 power the rendering and geometry
+                    // engines.
+                    self.gpu3d.vblank(&self.vram, self.powcnt1 & 0xC == 0xC);
+                    self.run_geometry_dma();
                     for cpu in [ARM9, ARM7] {
                         if self.lcd.dispstat[cpu] & (1 << 3) != 0 {
                             self.irq[cpu].request(source::VBLANK);
@@ -334,6 +341,7 @@ impl Hardware {
                         self.trigger_dma(cpu, Timing::VBlank);
                     }
                 }
+                self.check_gxfifo_irq();
                 for cpu in [ARM9, ARM7] {
                     if self.lcd.dispstat[cpu] & (1 << 5) != 0
                         && self.lcd.vcount == self.lcd.vcount_setting(cpu)
@@ -367,6 +375,7 @@ impl Hardware {
                 vram: &self.vram,
                 palette: &self.palette[half.clone()],
                 oam: &self.oam[half],
+                gpu3d: (i == 0).then_some(&self.gpu3d),
             };
             engine.render_line(line, powered, &memory);
         }
@@ -397,8 +406,14 @@ impl Hardware {
 
     /// Runs one start of channel `n` of CPU `cpu`.
     fn run_dma(&mut self, cpu: usize, n: usize) {
-        let count = self.dma[cpu].count(n);
+        let timing = self.dma[cpu].timing(n);
         let channel = self.dma[cpu].channels[n];
+        // A geometry FIFO transfer moves its count 112 words at a time.
+        let (count, last) = if timing == Timing::GeometryFifo {
+            (channel.remaining.min(112), channel.remaining <= 112)
+        } else {
+            (self.dma[cpu].count(n), true)
+        };
         let control = channel.control;
         let wide = control & (1 << 26) != 0;
         let unit = if wide { 4 } else { 2 };
@@ -424,16 +439,42 @@ impl Hardware {
             dst = dst.wrapping_add(dst_step);
         }
         self.dma_active = false;
-        let timing = self.dma[cpu].timing(n);
         let dest_mask = self.dma[cpu].dest_mask(n);
         let ch = &mut self.dma[cpu].channels[n];
         ch.src = src;
         ch.dst = if (control >> 21) & 3 == 3 { ch.dest & dest_mask } else { dst };
-        if control & (1 << 25) == 0 || timing == Timing::Immediate {
+        if timing == Timing::GeometryFifo {
+            ch.remaining -= count;
+            if !last {
+                return;
+            }
+            ch.control &= !(1 << 31);
+        } else if control & (1 << 25) == 0 || timing == Timing::Immediate {
             ch.control &= !(1 << 31);
         }
         if control & (1 << 30) != 0 {
             self.irq[cpu].request(source::dma(n));
+        }
+    }
+
+    /// Feeds the geometry FIFO from GXFIFO DMA while it is less than half
+    /// full. Every start moves words or ends the channel, so this ends.
+    fn run_geometry_dma(&mut self) {
+        if self.dma_active {
+            return;
+        }
+        while self.gpu3d.wants_data() {
+            let waiting = self.dma[ARM9].waiting_for(Timing::GeometryFifo);
+            let Some(n) = (0..4).find(|n| waiting & (1 << n) != 0) else { break };
+            self.run_dma(ARM9, n);
+        }
+        self.check_gxfifo_irq();
+    }
+
+    /// Raises the GXFIFO IRQ while its condition holds.
+    fn check_gxfifo_irq(&mut self) {
+        if self.gpu3d.irq() {
+            self.irq[ARM9].request(source::GXFIFO);
         }
     }
 
@@ -607,7 +648,9 @@ impl Hardware {
         let arm9 = cpu == ARM9;
         match addr {
             0x0400_0004 => u32::from(self.lcd.status(cpu)) | u32::from(self.lcd.vcount) << 16,
+            0x0400_0060 if arm9 => self.gpu3d.disp3dcnt().into(),
             0x0400_0000..=0x0400_006C if arm9 => self.engines[0].read32(addr),
+            0x0400_0320..=0x0400_06A0 if arm9 => self.gpu3d.read32(addr & 0xFFF),
             0x0400_1000..=0x0400_106C if arm9 => self.engines[1].read32(addr),
             0x0400_00B0..=0x0400_00DC => {
                 let (n, reg) = (((addr - 0x0400_00B0) / 12) as usize, (addr - 0x0400_00B0) % 12);
@@ -706,7 +749,12 @@ impl Hardware {
                     self.lcd.set_status(cpu, status);
                 }
             }
+            0x0400_0060 if arm9 => self.gpu3d.set_disp3dcnt(value as u16, mask as u16),
             0x0400_0000..=0x0400_006C if arm9 => self.engines[0].write32(addr, value, mask),
+            0x0400_0320..=0x0400_06A0 if arm9 => {
+                self.gpu3d.write32(addr & 0xFFF, value, mask);
+                self.check_gxfifo_irq();
+            }
             0x0400_1000..=0x0400_106C if arm9 => self.engines[1].write32(addr, value, mask),
             0x0400_00B0..=0x0400_00DC => {
                 let (n, reg) = (((addr - 0x0400_00B0) / 12) as usize, (addr - 0x0400_00B0) % 12);
@@ -718,8 +766,12 @@ impl Hardware {
                         let control = merge(ch.control, value, mask);
                         if self.dma[cpu].set_control(n, control) {
                             self.run_dma(cpu, n);
-                        } else if self.dma[cpu].timing(n) == Timing::Cartridge {
-                            self.run_cartridge_dma();
+                        } else {
+                            match self.dma[cpu].timing(n) {
+                                Timing::Cartridge => self.run_cartridge_dma(),
+                                Timing::GeometryFifo if arm9 => self.run_geometry_dma(),
+                                _ => {}
+                            }
                         }
                     }
                 }

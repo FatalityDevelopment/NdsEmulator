@@ -1,6 +1,6 @@
 [package]
 name = "nds-video"
-description = "The Nintendo DS's video hardware for the DS emulator: VRAM banking and the two 2D engines"
+description = "The Nintendo DS's video hardware for the DS emulator: VRAM banking, the two 2D engines and the 3D engine"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

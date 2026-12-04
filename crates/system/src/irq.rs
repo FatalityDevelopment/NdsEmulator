@@ -43,6 +43,8 @@ pub mod source {
     pub const IPC_SEND_EMPTY: u32 = 1 << 17;
     /// IPC receive FIFO became not empty.
     pub const IPC_RECV_NOT_EMPTY: u32 = 1 << 18;
+    /// The geometry FIFO's condition from GXSTAT (ARM9).
+    pub const GXFIFO: u32 = 1 << 21;
 }
 
 /// One CPU's interrupt registers.

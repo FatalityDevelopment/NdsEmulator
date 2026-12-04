@@ -11,8 +11,8 @@ for the full plan; ✱ = exists today):
   both CPUs, the scheduler, IRQ, timers, DMA, IPC, maths, keypad, LCD
   timing, the cartridge slot and its save chip (EEPROM/FLASH/FRAM), the SPI bus (firmware flash, touch screen,
   power manager), the RTC, HLE BIOS and direct boot.
-- `crates/video` ✱ — `nds-video`: VRAM banking and the two 2D engines;
-  later display capture and the 3D engine. `crates/spu` —
+- `crates/video` ✱ — `nds-video`: VRAM banking, the two 2D engines and
+  the 3D engine (geometry and a software renderer); later display capture. `crates/spu` —
   sound. `crates/wifi` — the wireless hardware.
 - `crates/debug` ✱ — `nds-debug`: the debugger engine for remote
   debuggers (pause/step/run-to/frame advance, breakpoints, watchpoints,
