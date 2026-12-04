@@ -50,6 +50,11 @@ pub(crate) enum Command {
         /// The save chip's type, instead of the save's size or detection.
         save_type: Option<SaveType>,
     },
+    /// Run the CPU benchmark.
+    Bench {
+        /// How many frames of console time.
+        frames: u64,
+    },
     /// Serve the MCP debugger tools over stdio for a running debug server.
     Mcp {
         /// Where the debug server is.
@@ -99,6 +104,9 @@ usage:
                                   runs in real time until stopped (or N frames).
                                   --port-file writes the port and process id
                                   there (JSON) once listening
+  nds bench [--frames N]          run a fixed ARM and Thumb loop on both CPUs for
+                                  N frames of console time (default 600) and
+                                  print the speed in MIPS
   nds mcp (--attach <port | address:port> | --port-file <path>) [--readonly]
                                   serve debugger tools for AI assistants (the
                                   Model Context Protocol, over stdio) on a game
@@ -212,6 +220,19 @@ pub(crate) fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, S
                 save_type,
             })
         }
+        "bench" => {
+            let mut frames = 600;
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--frames" => {
+                        let value = args.next().ok_or("--frames needs a number")?;
+                        frames = value.parse().map_err(|_| format!("bad frame count {value}"))?;
+                    }
+                    other => return Err(format!("unexpected argument {other}")),
+                }
+            }
+            Ok(Command::Bench { frames })
+        }
         "mcp" => {
             let (mut attach, mut readonly) = (None, false);
             while let Some(arg) = args.next() {
@@ -250,6 +271,13 @@ mod tests {
 
     fn parse_str(s: &str) -> Result<Command, String> {
         parse(s.split_whitespace().map(String::from))
+    }
+
+    #[test]
+    fn parses_bench() {
+        assert_eq!(parse_str("bench"), Ok(Command::Bench { frames: 600 }));
+        assert_eq!(parse_str("bench --frames 30"), Ok(Command::Bench { frames: 30 }));
+        assert!(parse_str("bench --fast").is_err());
     }
 
     #[test]
