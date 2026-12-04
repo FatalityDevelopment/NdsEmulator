@@ -174,12 +174,20 @@ pub(crate) struct Frames {
     pub(crate) screens: [Vec<u32>; 2],
 }
 
+/// One frame's sound: interleaved left/right 16-bit samples.
+pub(crate) struct Audio {
+    pub(crate) frame: u64,
+    pub(crate) samples: Vec<i16>,
+}
+
 /// State shared by the handlers and the emulation thread.
 pub(crate) struct Shared {
     pub(crate) events: broadcast::Sender<event::Kind>,
     pub(crate) frames: watch::Sender<Option<Arc<Frames>>>,
     /// Open `Frames` streams; frames are only captured while there are some.
     pub(crate) frame_subscribers: AtomicUsize,
+    /// Each frame's sound, while an `Audio` stream is open.
+    pub(crate) audio: broadcast::Sender<Arc<Audio>>,
     /// Frames completed, as of the last time the emulation thread said.
     pub(crate) frame: AtomicU64,
     /// Increases whenever `Describe` would answer differently.
@@ -192,6 +200,7 @@ impl Shared {
             events: broadcast::channel(4096).0,
             frames: watch::channel(None).0,
             frame_subscribers: AtomicUsize::new(0),
+            audio: broadcast::channel(64).0,
             frame: AtomicU64::new(0),
             revision: AtomicU64::new(1),
         }

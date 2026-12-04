@@ -1,5 +1,5 @@
-//! Media (screenshots and frame streams) and Input (the buttons and the
-//! touch screen).
+//! Media (screenshots, frame streams and the sound) and Input (the buttons
+//! and the touch screen).
 
 use std::{
     collections::HashMap,
@@ -147,8 +147,29 @@ impl Media for Cdp {
 
     type AudioStream = Streamed<cdp::AudioChunk>;
 
+    /// The sound, one chunk per emulated frame (32728 Hz, stereo). A
+    /// client that falls behind loses the chunks it missed.
     async fn audio(&self, _: Request<cdp::AudioRequest>) -> Reply<Self::AudioStream> {
-        Err(Status::unimplemented("sound is not emulated yet"))
+        let mut receiver = self.shared.audio.subscribe();
+        let stream = async_stream(move |sender| async move {
+            loop {
+                let audio = match receiver.recv().await {
+                    Ok(audio) => audio,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                };
+                let chunk = cdp::AudioChunk {
+                    sample_rate: nds_system::spu::SAMPLE_RATE,
+                    channels: 2,
+                    pcm: audio.samples.iter().flat_map(|s| s.to_le_bytes()).collect(),
+                    frame: audio.frame,
+                };
+                if sender.send(Ok(chunk)).await.is_err() {
+                    return;
+                }
+            }
+        });
+        Ok(Response::new(stream))
     }
 }
 

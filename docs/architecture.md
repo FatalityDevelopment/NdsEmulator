@@ -31,7 +31,7 @@ GBATEK, with PX86-NintendoDS (our C# DS emulator) as the closest reference.
 | `cart` ✱ | `nds-cart` | `.nds` header, CRC16, NitroFS; later the card protocol, KEY1, backup memory and save-type detection |
 | `system` | `nds-system` | `Nds`: both buses (ARM9 and ARM7 memory maps, I/O dispatch), the scheduler, IRQ, timers, DMA, IPC, maths, keypad, LCD timing, WRAM banking, the cartridge slot and its save chip, the SPI bus (firmware flash, touch screen, power manager), the RTC, direct boot, the HLE BIOS |
 | `video` ✱ | `nds-video` | VRAM banking, the 2D engines, display capture, the 3D geometry engine and rasterizer |
-| `spu` | `nds-spu` | Sound channels, capture, mixing |
+| `spu` ✱ | `nds-spu` | `Spu`: the 16 sound channels (PCM8/16, IMA-ADPCM, PSG, noise), the mixer, the two capture units and the output buffer; it reads sample data through a `Memory` trait the system implements with the ARM7's map |
 | `wifi` | `nds-wifi` | The wireless MAC/BB/RF registers, local and online play |
 | `debug` ✱ | `nds-debug` | The debugger engine: execution control per CPU, breakpoints, memory spaces, registers, disassembly with control flow, watchpoints, conditions, call stacks, value searches, pointer chains, snapshots |
 | `debug-server` ✱ | `nds-debug-server` | The opt-in gRPC server over `nds-debug`: the Console Debug Protocol (`proto/consoledbg/v1`) |

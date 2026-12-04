@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 nds-arm = { path = "../arm" }
 nds-cart = { path = "../cart" }
+nds-spu = { path = "../spu" }
 nds-video = { path = "../video" }
 
 [lints]

@@ -31,6 +31,7 @@
 //! "DS I/O Maps".
 
 use nds_arm::{Bus, Cp15};
+use nds_spu::Spu;
 use nds_video::{Engine, Gpu3d, Memory, vram::Vram};
 
 use crate::{
@@ -140,9 +141,10 @@ pub struct Hardware {
     pub engines: [Engine; 2],
     /// The 3D engine (ARM9 `0x0400_0060`, `0x0400_0320`–`0x0400_06A3`).
     pub gpu3d: Gpu3d,
-    /// The sound registers (`0x0400_0400`–`0x0400_051F`), stored until the
-    /// SPU exists.
-    pub sound_regs: Box<[u8]>,
+    /// The sound processor (ARM7 `0x0400_0400`–`0x0400_051F`).
+    pub spu: Spu,
+    /// When the sound processor's next sample is due.
+    sound_time: u64,
     /// The interrupt controllers.
     pub irq: [Irq; 2],
     /// The event scheduler.
@@ -208,7 +210,8 @@ impl Hardware {
             vram: Vram::new(),
             engines: [Engine::new(true), Engine::new(false)],
             gpu3d: Gpu3d::new(),
-            sound_regs: memory::zeroed(0x120),
+            spu: Spu::new(),
+            sound_time: SOUND_CYCLES,
             irq: [Irq::default(), Irq::default()],
             scheduler: Scheduler::new(),
             timers: [Timers::new(false), Timers::new(true)],
@@ -236,6 +239,7 @@ impl Hardware {
         hw.set_wramcnt(0);
         hw.scheduler.schedule(Event::HBlank, lcd::HBLANK_START);
         hw.scheduler.schedule(Event::LineEnd, lcd::LINE_CYCLES);
+        hw.scheduler.schedule(Event::Sound, SOUND_CYCLES * SOUND_BATCH);
         hw
     }
 
@@ -359,6 +363,10 @@ impl Hardware {
                 let bits = self.timers[ARM7].overflow(n.into(), time, &mut self.scheduler);
                 self.irq[ARM7].request(bits);
             }
+            Event::Sound => {
+                self.sync_sound(time);
+                self.scheduler.schedule(Event::Sound, time + SOUND_CYCLES * SOUND_BATCH);
+            }
         }
     }
 
@@ -391,6 +399,34 @@ impl Hardware {
         } else {
             [b.framebuffer(), a.framebuffer()]
         }
+    }
+
+    // ── Sound ───────────────────────────────────────────────────────────
+
+    /// Makes the sound samples due by `now`. Samples are made in batches
+    /// (an event every [`SOUND_BATCH`] samples) and before every access to
+    /// the sound registers, so the registers read as if made on time.
+    pub(crate) fn sync_sound(&mut self, now: u64) {
+        // POWCNT2 bit 0 powers the speakers.
+        let powered = self.powcnt2 & 1 != 0;
+        while self.sound_time <= now {
+            let (spu, mut memory) = self.sound();
+            spu.sample(powered, &mut memory);
+            self.sound_time += SOUND_CYCLES;
+        }
+    }
+
+    /// The sound processor and the memory it reads and captures into.
+    fn sound(&mut self) -> (&mut Spu, SoundMemory<'_>) {
+        let memory = SoundMemory {
+            bios7: &self.bios7,
+            main_ram: &mut self.main_ram,
+            shared_wram: &mut self.shared_wram,
+            arm7_wram: &mut self.arm7_wram,
+            vram: &mut self.vram,
+            wram: self.wram_map[ARM7],
+        };
+        (&mut self.spu, memory)
     }
 
     // ── DMA ─────────────────────────────────────────────────────────────
@@ -724,7 +760,8 @@ impl Hardware {
             0x0400_0300 => u32::from(self.postflg[cpu]),
             0x0400_0304 => u32::from(if arm9 { self.powcnt1 } else { self.powcnt2 }),
             0x0400_0400..=0x0400_051C if !arm9 => {
-                read32(&self.sound_regs, (addr - 0x0400_0400) as usize)
+                self.sync_sound(self.scheduler.now());
+                self.spu.read32(addr - 0x0400_0400)
             }
             0x0410_0000 => {
                 let (value, irq) = self.ipc.receive(cpu);
@@ -904,20 +941,12 @@ impl Hardware {
                 }
             }
             0x0400_0400..=0x0400_051C if !arm9 => {
-                Self::store_masked(
-                    &mut self.sound_regs,
-                    (addr - 0x0400_0400) as usize,
-                    value,
-                    mask,
-                );
+                self.sync_sound(self.scheduler.now());
+                let (spu, mut memory) = self.sound();
+                spu.write32(addr - 0x0400_0400, value, mask, &mut memory);
             }
             _ => {}
         }
-    }
-
-    fn store_masked(mem: &mut [u8], offset: usize, value: u32, mask: u32) {
-        let old = read32(mem, offset);
-        write32(mem, offset, merge(old, value, mask));
     }
 
     fn write_maths(&mut self, addr: u32, value: u32, mask: u32) {
@@ -963,8 +992,74 @@ impl Hardware {
         self.postflg = [1, 1];
         self.powcnt1 = 0x820F;
         self.powcnt2 = 1;
-        write16(&mut self.sound_regs, 0x104, 0x0200); // SOUNDBIAS
+        let (spu, mut memory) = self.sound();
+        spu.write32(0x104, 0x0200, 0xFFFF, &mut memory); // SOUNDBIAS
         self.slot.spi_control = 0x8000;
+    }
+}
+
+/// ARM9 cycles per sound sample: 1024 system cycles.
+const SOUND_CYCLES: u64 = nds_spu::CYCLES_PER_SAMPLE * 2;
+/// Sound samples made per scheduler event (about 1 ms). Captured data
+/// reaches memory up to this late, unless the sound registers are read.
+const SOUND_BATCH: u64 = 32;
+
+/// The ARM7's memory as the sound processor sees it: the ARM7's map
+/// without I/O and the GBA slot (they read 0).
+struct SoundMemory<'a> {
+    bios7: &'a [u8],
+    main_ram: &'a mut [u8],
+    shared_wram: &'a mut [u8],
+    arm7_wram: &'a mut [u8],
+    vram: &'a mut Vram,
+    wram: Option<(usize, usize)>,
+}
+
+impl SoundMemory<'_> {
+    fn read<const N: usize>(&mut self, addr: u32) -> u32 {
+        match addr >> 23 {
+            0x00 if addr < BIOS7_SIZE as u32 => load::<N>(self.bios7, addr as usize),
+            0x04..=0x05 => load::<N>(self.main_ram, (addr & 0x3F_FFFF) as usize),
+            0x06 => match self.wram {
+                Some((base, mask)) => load::<N>(self.shared_wram, base + (addr as usize & mask)),
+                None => load::<N>(self.arm7_wram, (addr & 0xFFFF) as usize),
+            },
+            0x07 => load::<N>(self.arm7_wram, (addr & 0xFFFF) as usize),
+            0x0C..=0x0D if N == 1 => self.vram.cpu_read8(addr, true).into(),
+            0x0C..=0x0D => self.vram.cpu_read16(addr, true).into(),
+            _ => 0,
+        }
+    }
+
+    fn write<const N: usize>(&mut self, addr: u32, value: u32) {
+        match addr >> 23 {
+            0x04..=0x05 => store::<N>(self.main_ram, (addr & 0x3F_FFFF) as usize, value),
+            0x06 => match self.wram {
+                Some((base, mask)) => {
+                    store::<N>(self.shared_wram, base + (addr as usize & mask), value);
+                }
+                None => store::<N>(self.arm7_wram, (addr & 0xFFFF) as usize, value),
+            },
+            0x07 => store::<N>(self.arm7_wram, (addr & 0xFFFF) as usize, value),
+            0x0C..=0x0D if N == 1 => self.vram.cpu_write8(addr, true, value as u8),
+            0x0C..=0x0D => self.vram.cpu_write16(addr, true, value as u16),
+            _ => {}
+        }
+    }
+}
+
+impl nds_spu::Memory for SoundMemory<'_> {
+    fn read8(&mut self, addr: u32) -> u8 {
+        self.read::<1>(addr) as u8
+    }
+    fn read16(&mut self, addr: u32) -> u16 {
+        self.read::<2>(addr & !1) as u16
+    }
+    fn write8(&mut self, addr: u32, value: u8) {
+        self.write::<1>(addr, value.into());
+    }
+    fn write16(&mut self, addr: u32, value: u16) {
+        self.write::<2>(addr & !1, value.into());
     }
 }
 
