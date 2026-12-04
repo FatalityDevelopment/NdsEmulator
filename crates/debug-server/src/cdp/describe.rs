@@ -53,7 +53,7 @@ pub(crate) fn describe(machine: &Machine, revision: u64) -> cdp::TargetDescripti
         spaces: SPACES.iter().map(|s| memory_space(machine, s)).collect(),
         screens: screens(),
         input_ports: vec![input_port()],
-        storage: Vec::new(),
+        storage: vec![super::storage::slot(machine)],
         expansions: Vec::new(),
         cheat_formats: Vec::new(),
         capabilities: CAPABILITIES.iter().map(|&c| c.into()).collect(),

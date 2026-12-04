@@ -19,8 +19,8 @@ use nds_debug_server::{
         execution_client::ExecutionClient, input_client::InputClient, media_client::MediaClient,
         memory_client::MemoryClient, registers_client::RegistersClient,
         search_client::SearchClient, session_client::SessionClient,
-        snapshots_client::SnapshotsClient, target_client::TargetClient,
-        threads_client::ThreadsClient,
+        snapshots_client::SnapshotsClient, storage_client::StorageClient,
+        target_client::TargetClient, threads_client::ThreadsClient,
     },
 };
 use tokio_stream::StreamExt;
@@ -570,4 +570,51 @@ async fn the_touch_screen_takes_pointers() {
     assert_eq!(results[0], 0x600D_F00D, "spitest finished");
     assert_eq!(results[3], 100 | 50 << 16, "touched at (100, 50)");
     input.release(cdp::ReleaseInputRequest { port: String::new() }).await.unwrap();
+}
+
+#[tokio::test]
+async fn the_save_chip_is_storage() {
+    let running = start_with("savetest");
+    let channel = channel(running.addr).await;
+    let mut execution = ExecutionClient::new(channel.clone());
+    let mut storage = StorageClient::new(channel.clone());
+    let mut memory = MemoryClient::new(channel.clone());
+    let dir = std::env::temp_dir().join(format!("nds-storage-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("game.sav");
+    let _ = std::fs::remove_file(&path);
+
+    let slots = storage.list(cdp::ListStorageRequest {}).await.unwrap().into_inner().slots;
+    assert_eq!(slots[0].id, "cart-save");
+    assert!(slots[0].formats.iter().any(|f| f.id == "flash-512k" && f.sizes == [512 << 10]));
+
+    let create = |insert| cdp::CreateStorageRequest {
+        slot: "cart-save".into(),
+        format: "eeprom-64k".into(),
+        size: 0,
+        path: path.display().to_string(),
+        insert,
+    };
+    // Not while running: the chip is not hot-swappable.
+    let running_insert = storage.create(create(true)).await.unwrap_err();
+    assert_eq!(running_insert.code(), tonic::Code::FailedPrecondition);
+    std::fs::remove_file(&path).unwrap();
+    execution.pause(cdp::PauseRequest {}).await.unwrap();
+    let medium = storage.create(create(true)).await.unwrap().into_inner().medium.unwrap();
+    assert_eq!((medium.format.as_str(), medium.size), ("eeprom-64k", 64 << 10));
+    assert_eq!(storage.create(create(false)).await.unwrap_err().code(), tonic::Code::AlreadyExists);
+
+    memory
+        .write(cdp::WriteMemoryRequest {
+            address: Some(cdp::Address { space: "cart-save".into(), address: 0x10 }),
+            data: vec![1, 2, 3],
+        })
+        .await
+        .unwrap();
+    storage.flush(cdp::FlushStorageRequest { slot: String::new() }).await.unwrap();
+    let file = std::fs::read(&path).unwrap();
+    assert_eq!((file.len(), &file[0x10..0x13]), (64 << 10, &[1, 2, 3][..]));
+    let eject = storage.eject(cdp::EjectStorageRequest { slot: "cart-save".into() }).await;
+    assert_eq!(eject.unwrap_err().code(), tonic::Code::FailedPrecondition);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

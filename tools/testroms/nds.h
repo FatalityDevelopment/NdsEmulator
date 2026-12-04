@@ -28,6 +28,7 @@ typedef signed long long s64;
 #define EXTKEYIN       REG16(0x04000136)
 #define RTC            REG16(0x04000138)
 #define AUXSPICNT      REG16(0x040001A0)
+#define AUXSPIDATA     REG16(0x040001A2)
 #define SPICNT         REG16(0x040001C0)
 #define SPIDATA        REG16(0x040001C2)
 #define ROMCTRL        REG32(0x040001A4)

@@ -7,7 +7,7 @@ use std::path::Path;
 
 use nds_arm::Arm;
 use nds_cart::Rom;
-use nds_system::{Nds, Probe};
+use nds_system::{Clock, Config, Nds, Probe, backup::SaveType};
 
 const DONE_MAGIC: u32 = 0x600D_F00D;
 
@@ -25,10 +25,22 @@ fn run_to_completion(name: &str, frames: u32) -> Nds {
 }
 
 fn boot(name: &str) -> Nds {
+    boot_with(
+        name,
+        &Config {
+            clock: Clock::default(),
+            save_type: Some(SaveType::None),
+            save: None,
+            firmware: None,
+        },
+    )
+}
+
+fn boot_with(name: &str, config: &Config) -> Nds {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../tests/roms/{name}.nds"));
     let data = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let rom = Rom::new(data).unwrap();
-    let mut nds = Nds::new();
+    let mut nds = Nds::with_config(config);
     nds.direct_boot(&rom);
     nds
 }
@@ -86,6 +98,41 @@ fn spitest() {
     assert_eq!(result7(&mut nds, 5), 1, "SPI IRQ");
     assert_eq!(result7(&mut nds, 6), 0x0504_1226, "26-12-04, Friday");
     assert_eq!(result7(&mut nds, 7), 0x30_4553, "13:45:30, the hour with the PM flag");
+}
+
+#[test]
+fn savetest() {
+    // The ARM9 writes 4 bytes at 0x40 of the save chip and reads them
+    // back, with RESULT9(1) address bytes; the chip's type is detected
+    // from the first write.
+    for (width, save_type) in
+        [(1, SaveType::Eeprom512), (2, SaveType::Eeprom64K), (3, SaveType::Flash512K)]
+    {
+        let mut nds = boot_with("savetest", &Config::default());
+        assert!(nds.hw.slot.backup.detecting());
+        nds.hw.write9::<4>(0x0230_0004, width);
+        for _ in 0..10 {
+            nds.run_frame();
+            if result9(&mut nds, 0) == DONE_MAGIC {
+                break;
+            }
+        }
+        assert_eq!(result9(&mut nds, 0), DONE_MAGIC);
+        let backup = &nds.hw.slot.backup;
+        assert_eq!(backup.save_type(), Some(save_type), "{width} address bytes");
+        assert_eq!(&backup.data()[0x40..0x44], [0xDE, 0xAD, 0xBE, 0xEF]);
+        assert!(backup.dirty);
+        assert_eq!(result9(&mut nds, 3), 0xEFBE_ADDE, "read back");
+    }
+    // A save file decides the chip, and the game reads it.
+    let mut save = vec![0xFF; 512];
+    save[0x40..0x44].copy_from_slice(&[1, 2, 3, 4]);
+    let config = Config { save: Some(save), ..Config::default() };
+    let mut nds = boot_with("savetest", &config);
+    nds.hw.write9::<4>(0x0230_0004, 1);
+    nds.run_frame();
+    assert_eq!(nds.hw.slot.backup.save_type(), Some(SaveType::Eeprom512));
+    assert_eq!(result9(&mut nds, 3), 0xEFBE_ADDE);
 }
 
 /// A pixel of `screen` (0 = top) as `0xRRGGBB`.

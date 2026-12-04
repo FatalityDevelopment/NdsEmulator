@@ -165,6 +165,11 @@ impl Default for Clock {
 /// What a console is made with beyond its fixed hardware.
 #[derive(Clone, Debug, Default)]
 pub struct Config {
+    /// The cartridge's save (a `.sav` file); `None` = a blank chip.
+    pub save: Option<Vec<u8>>,
+    /// The save chip's type; `None` = from the save's size, or detected
+    /// from the game's first command.
+    pub save_type: Option<crate::backup::SaveType>,
     /// A firmware dump (256 KiB) the user supplies; `None` uses the
     /// generated image.
     pub firmware: Option<Vec<u8>>,
@@ -224,6 +229,10 @@ impl Nds {
                 .map_or(crate::rtc::EPOCH_2000, |d| d.as_secs() as i64),
         };
         nds.hw.rtc.set_time(time, 0);
+        nds.hw.slot.backup = match &config.save {
+            Some(save) => crate::backup::Backup::with_data(save.clone(), config.save_type),
+            None => crate::backup::Backup::new(config.save_type),
+        };
         nds
     }
 

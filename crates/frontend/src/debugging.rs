@@ -33,6 +33,7 @@ pub(crate) fn run(
 
     let mut session = Session::start(addr).map_err(|e| format!("debug server on {addr}: {e}"))?;
     session.machine.config = config;
+    session.machine.save_files = true;
     session.machine.boot(rom, path.into());
     let local = session.server.local_addr();
     if let Some(file) = port_file {
@@ -62,6 +63,7 @@ pub(crate) fn run(
             next = now;
         }
     }
+    session.machine.flush_save().map_err(|e| format!("saving the game: {e}"))?;
     Ok((std::mem::take(&mut session.machine.nds), ran))
 }
 
