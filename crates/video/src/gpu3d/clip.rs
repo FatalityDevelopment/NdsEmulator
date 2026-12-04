@@ -97,12 +97,14 @@ fn interpolate(a: &Vertex, b: &Vertex, numerator: i64, denominator: i64) -> Vert
         if denominator == 0 {
             return x;
         }
-        let delta = i64::from(y - x) * numerator;
+        // In 64 bits: clip coordinates near or behind the eye are large
+        // enough for their 32-bit difference to wrap.
+        let delta = (i64::from(y) - i64::from(x)) * numerator;
         // Rounded to the nearest, halves away from zero.
         let half = denominator / 2;
         let step =
             if delta >= 0 { (delta + half) / denominator } else { (delta - half) / denominator };
-        x + step as i32
+        (i64::from(x) + step) as i32
     };
     Vertex {
         clip: std::array::from_fn(|i| lerp(a.clip[i], b.clip[i])),
@@ -136,5 +138,18 @@ mod tests {
             Vertices::from_slice(&[vertex(0x2000, 0), vertex(0x3000, 0), vertex(0x2000, 0x800)]);
         clip(&mut polygon);
         assert!(polygon.len() < 3);
+    }
+
+    #[test]
+    fn edges_far_apart_in_clip_space_are_cut_where_they_cross() {
+        // x runs from -2^30 to 2^30: the 32-bit difference would wrap.
+        let far = |x: i32, w: i32| Vertex { clip: [x, 0, 0, w], ..Vertex::default() };
+        let mut polygon = Vertices::from_slice(&[
+            far(-0x4000_0000, 0x1000),
+            far(0x4000_0000, 0x1000),
+            far(0, 0x1000),
+        ]);
+        clip(&mut polygon);
+        assert!(polygon.as_slice().iter().all(|v| v.clip[0].abs() <= 0x1000), "{polygon:?}");
     }
 }
