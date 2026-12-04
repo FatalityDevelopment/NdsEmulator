@@ -3,7 +3,7 @@
 A Nintendo DS emulator written in Rust. The crates (see `docs/architecture.md`
 for the full plan; ✱ = exists today):
 
-- `crates/arm` — `nds-arm`: the ARM CPU core shared by both processors
+- `crates/arm` ✱ — `nds-arm`: the ARM CPU core shared by both processors
   (ARM946E-S, ARMv5TE, and ARM7TDMI, ARMv4T), CP15 and the disassembler.
 - `crates/cart` ✱ — `nds-cart`: the `.nds` image (header, CRC16, NitroFS),
   later the cartridge protocol, KEY1 and backup memory (EEPROM/FLASH/FRAM).

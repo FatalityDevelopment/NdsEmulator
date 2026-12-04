@@ -1,0 +1,20 @@
+//! The CPU's view of memory.
+
+/// Memory as one CPU sees it. Addresses are aligned by the caller: `read16`
+/// and `write16` get even addresses, `read32` and `write32` multiples of
+/// four. The CPU applies the architecture's rules for misaligned accesses
+/// (rotated word loads, ignored low bits on stores) itself.
+pub trait Bus {
+    /// Reads a byte.
+    fn read8(&mut self, addr: u32) -> u8;
+    /// Reads a halfword from an even address.
+    fn read16(&mut self, addr: u32) -> u16;
+    /// Reads a word from a word-aligned address.
+    fn read32(&mut self, addr: u32) -> u32;
+    /// Writes a byte.
+    fn write8(&mut self, addr: u32, value: u8);
+    /// Writes a halfword to an even address.
+    fn write16(&mut self, addr: u32, value: u16);
+    /// Writes a word to a word-aligned address.
+    fn write32(&mut self, addr: u32, value: u32);
+}
