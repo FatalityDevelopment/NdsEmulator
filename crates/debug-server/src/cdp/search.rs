@@ -383,18 +383,28 @@ impl Snapshots for Cdp {
         if range.length == 0 || range.length > MAX_HISTORY {
             return Err(Status::invalid_argument(format!("ask for 1 to {MAX_HISTORY} bytes")));
         }
-        let space = find_space(&range.space)?.id;
+        let space = find_space(&range.space)?;
         let wanted = range.address..range.address + range.length;
         let values = self
             .host
             .call(move |m| {
+                // A range of a CPU's bus also finds the snapshots of the RAM
+                // behind it (a snapshot of main RAM holds an ARM9 address).
+                let behind = space::backing(&m.nds, space, &wanted);
                 m.snapshots
                     .iter()
-                    .filter(|(_, s)| s.space.id == space)
                     .filter_map(|(id, s)| {
+                        let data = if s.space.id == space.id {
+                            s.bytes(&wanted)
+                        } else {
+                            behind
+                                .as_ref()
+                                .filter(|(b, _)| b.id == s.space.id)
+                                .and_then(|(_, r)| s.bytes(r))
+                        }?;
                         Some(cdp::SnapshotValue {
                             snapshot: Some(snapshot_info(id, s)),
-                            data: s.bytes(&wanted)?.to_vec(),
+                            data: data.to_vec(),
                         })
                     })
                     .collect()

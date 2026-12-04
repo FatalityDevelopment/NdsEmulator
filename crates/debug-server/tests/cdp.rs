@@ -495,6 +495,14 @@ async fn searches_pointers_and_snapshots() {
         .unwrap()
         .into_inner();
     assert_eq!(history.values[0].data, 12345u32.to_le_bytes());
+    // The same bytes through the ARM9's bus, at a mirror of main RAM.
+    let bus = cdp::AddressRange { space: "arm9".into(), address: 0x027F_0108, length: 4 };
+    let history = snapshots
+        .history(cdp::SnapshotHistoryRequest { range: Some(bus) })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(history.values[0].data, 12345u32.to_le_bytes());
     snapshots.drop(cdp::DropSnapshotRequest { id: snapshot.id }).await.unwrap();
     let listed = snapshots.list(cdp::ListSnapshotsRequest {}).await.unwrap().into_inner();
     assert!(listed.snapshots.is_empty());
