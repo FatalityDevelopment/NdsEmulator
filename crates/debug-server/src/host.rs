@@ -19,7 +19,7 @@ use nds_debug::{
     Debugger,
     search::{Search, Snapshots},
 };
-use nds_system::Nds;
+use nds_system::{Config, Nds};
 use tokio::sync::{broadcast, oneshot, watch};
 use tonic::Status;
 
@@ -37,6 +37,8 @@ pub struct Game {
 pub struct Machine {
     /// The console.
     pub nds: Nds,
+    /// What each boot makes the console with (firmware, clock).
+    pub config: Config,
     /// The debugger clients control.
     pub debugger: Debugger,
     /// The running game, if any.
@@ -61,6 +63,7 @@ impl Machine {
     pub fn new() -> Self {
         Self {
             nds: Nds::new(),
+            config: Config::default(),
             debugger: Debugger::new(),
             game: None,
             input: HeldInput::default(),
@@ -72,7 +75,7 @@ impl Machine {
     /// Direct-boots `rom` (loaded from `path`) on a fresh console.
     /// Breakpoints stay.
     pub fn boot(&mut self, rom: Rom, path: PathBuf) {
-        self.nds = Nds::new();
+        self.nds = Nds::with_config(&self.config);
         self.nds.direct_boot(&rom);
         self.game = Some(Game { rom, path });
         self.debugger.console_reset(&self.nds);
@@ -96,17 +99,19 @@ impl Machine {
 
     /// Removes the game: a console with no cartridge.
     pub fn unload(&mut self) {
-        self.nds = Nds::new();
+        self.nds = Nds::with_config(&self.config);
         self.game = None;
         self.debugger.console_reset(&self.nds);
     }
 }
 
-/// Buttons held by clients (`Input.Set`).
+/// Buttons and the pen held by clients (`Input.Set`).
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct HeldInput {
     /// Pressed buttons ([`nds_system::keys`]).
     pub(crate) buttons: u32,
+    /// Where the pen touches the bottom screen.
+    pub(crate) pen: Option<(u8, u8)>,
     /// Frames left to hold them (0: until changed).
     pub(crate) frames: u32,
 }
@@ -118,6 +123,7 @@ impl HeldInput {
             self.frames -= 1;
             if self.frames == 0 {
                 self.buttons = 0;
+                self.pen = None;
             }
         }
     }
@@ -209,12 +215,12 @@ mod tests {
 
     #[test]
     fn timed_holds_release() {
-        let mut held = HeldInput { buttons: 1, frames: 2 };
+        let mut held = HeldInput { buttons: 1, pen: None, frames: 2 };
         held.frame_done();
         assert_eq!(held.buttons, 1);
         held.frame_done();
         assert_eq!(held.buttons, 0);
-        let mut forever = HeldInput { buttons: 1, frames: 0 };
+        let mut forever = HeldInput { buttons: 1, pen: None, frames: 0 };
         forever.frame_done();
         assert_eq!(forever.buttons, 1);
     }

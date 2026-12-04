@@ -56,7 +56,8 @@ screens and the buttons. See
 `nds mcp --port-file port.json` (or `--attach <port>`) serves the same
 debugger as Model Context Protocol tools over stdio, so an AI assistant can
 pause, step, set breakpoints and watchpoints, read memory and registers,
-disassemble, take screenshots and press buttons on that game.
+disassemble, search memory, take screenshots, press buttons and touch the
+screen on that game.
 
 ## Legal
 

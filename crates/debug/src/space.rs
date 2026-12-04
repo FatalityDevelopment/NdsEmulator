@@ -13,7 +13,7 @@
 
 use std::ops::Range;
 
-use nds_system::{BIOS7_SIZE, BIOS9_SIZE, Hardware, MAIN_RAM_SIZE, Nds};
+use nds_system::{BIOS7_SIZE, BIOS9_SIZE, Hardware, MAIN_RAM_SIZE, Nds, firmware::FIRMWARE_SIZE};
 
 use crate::Cpu;
 
@@ -152,6 +152,11 @@ const OAM: &[Region] = &[
 ];
 const BIOS9: [Region; 1] = whole("bios9", "ARM9 BIOS", BIOS9_SIZE as u32, RegionKind::Rom);
 const BIOS7: [Region; 1] = whole("bios7", "ARM7 BIOS", BIOS7_SIZE as u32, RegionKind::Rom);
+const FIRMWARE: [Region; 3] = [
+    region("header", "Header and wifi calibration", 0, 0x200, RegionKind::Rom),
+    region("code", "Code and data", 0x200, 0x3_FA00 - 0x200, RegionKind::Rom),
+    region("settings", "Access points and user settings", 0x3_FA00, 0x600, RegionKind::Rom),
+];
 
 /// Every space, the two buses first.
 pub const SPACES: &[Space] = &[
@@ -198,6 +203,15 @@ pub const SPACES: &[Space] = &[
         writable: false,
         cpus: ARM7_ONLY,
         regions: &BIOS7,
+    },
+    Space {
+        id: "firmware",
+        name: "Firmware flash (SPI)",
+        kind: Kind::Memory,
+        size: FIRMWARE_SIZE as u64,
+        writable: false,
+        cpus: ARM7_ONLY,
+        regions: &FIRMWARE,
     },
     Space {
         id: CART_ROM,
@@ -333,6 +347,7 @@ fn memory_of<'a>(nds: &'a Nds, id: &str) -> Option<&'a [u8]> {
         "oam" => &hw.oam,
         "bios9" => &hw.bios9,
         "bios7" => &hw.bios7,
+        "firmware" => hw.spi.firmware.data(),
         CART_ROM => hw.slot.rom(),
         _ => return None,
     })

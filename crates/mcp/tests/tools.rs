@@ -162,7 +162,7 @@ async fn screenshots_input_and_readonly() {
     let names: Vec<String> =
         client.list_all_tools().await.unwrap().into_iter().map(|t| t.name.into_owned()).collect();
     assert!(names.iter().any(|n| n == "nds_read_memory"));
-    for name in ["nds_write_memory", "nds_set_register", "nds_press"] {
+    for name in ["nds_write_memory", "nds_set_register", "nds_press", "nds_touch"] {
         assert!(!names.iter().any(|n| n == name), "{name} left out");
     }
 
@@ -184,6 +184,10 @@ async fn screenshots_input_and_readonly() {
     assert!(!error && text == "holding A+start for 6 frames", "{text}");
     let (text, error) = call(&writer, "nds_press", json!({ "buttons": ["cross"] })).await;
     assert!(error && text.contains("cross"), "{text}");
+    let (text, error) = call(&writer, "nds_touch", json!({ "x": 100, "y": 50, "frames": 2 })).await;
+    assert!(!error && text == "touching (100, 50) for 2 frames", "{text}");
+    let (text, error) = call(&writer, "nds_touch", json!({ "x": 100, "y": 192 })).await;
+    assert!(error && text.contains("off the"), "{text}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -41,7 +41,9 @@ use crate::{
     lcd::{self, Lcd},
     math::Maths,
     memory::{self, read16, read32, write16, write32},
+    rtc::Rtc,
     scheduler::{Event, Scheduler},
+    spi::Spi,
     timers::Timers,
 };
 
@@ -153,6 +155,10 @@ pub struct Hardware {
     pub maths: Maths,
     /// The cartridge slot.
     pub slot: Slot,
+    /// The SPI bus: power manager, firmware, touch screen (ARM7).
+    pub spi: Spi,
+    /// The real-time clock (ARM7).
+    pub rtc: Rtc,
     /// LCD timing.
     pub lcd: Lcd,
     /// KEYINPUT: bits 0–9 A, B, Select, Start, Right, Left, Up, Down, R, L;
@@ -207,6 +213,8 @@ impl Hardware {
             ipc: Ipc::default(),
             maths: Maths::default(),
             slot: Slot::default(),
+            spi: Spi::default(),
+            rtc: Rtc::new(),
             lcd: Lcd::default(),
             keyinput: 0x03FF,
             extkeyin: 0x007F,
@@ -262,6 +270,13 @@ impl Hardware {
     #[must_use]
     pub fn powcnt1(&self) -> u16 {
         self.powcnt1
+    }
+
+    /// Puts the pen on the bottom screen at a pixel, or lifts it
+    /// (EXTKEYIN bit 6 and the touch screen controller).
+    pub fn set_pen(&mut self, pen: Option<(u8, u8)>) {
+        self.spi.touch.pen = pen.map(|(x, y)| (x, y.min(191)));
+        self.extkeyin = (self.extkeyin & !0x40) | if pen.is_some() { 0 } else { 0x40 };
     }
 
     /// Sets the pressed keys: KEYINPUT bits 0–9 and EXTKEYIN bits 0–1 (X,
@@ -612,6 +627,7 @@ impl Hardware {
             }
             0x0400_0130 => u32::from(self.keyinput) | u32::from(self.keycnt[cpu]) << 16,
             0x0400_0134 if !arm9 => u32::from(self.rcnt) | u32::from(self.extkeyin) << 16,
+            0x0400_0138 if !arm9 => self.rtc.read().into(),
             0x0400_0180 => self.ipc.sync(cpu).into(),
             0x0400_0184 => self.ipc.control(cpu).into(),
             0x0400_01A0 => u32::from(self.slot.spi_control) | 0xFF << 16,
@@ -621,6 +637,9 @@ impl Hardware {
             }
             0x0400_01AC => {
                 u32::from_le_bytes(self.slot.command[4..8].try_into().unwrap_or_default())
+            }
+            0x0400_01C0 if !arm9 => {
+                u32::from(self.spi.control()) | u32::from(self.spi.data()) << 16
             }
             0x0400_0204 => {
                 // One register: the ARM7 owns bits 0–6 (its GBA slot
@@ -728,6 +747,20 @@ impl Hardware {
             0x0400_0134 if !arm9 => {
                 if low {
                     self.rcnt = merge16(self.rcnt, value, mask);
+                }
+            }
+            0x0400_0138 if !arm9 => {
+                if low {
+                    let pins = merge16(self.rtc.read(), value, mask);
+                    self.rtc.write(pins, self.scheduler.now());
+                }
+            }
+            0x0400_01C0 if !arm9 => {
+                if low {
+                    self.spi.set_control(merge16(self.spi.control(), value, mask));
+                }
+                if mask & 0x00FF_0000 != 0 && self.spi.transfer((value >> 16) as u8) {
+                    self.irq[ARM7].request(source::SPI);
                 }
             }
             0x0400_0180 => {

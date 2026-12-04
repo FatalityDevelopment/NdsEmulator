@@ -1,4 +1,5 @@
-//! Media (screenshots and frame streams) and Input (the buttons).
+//! Media (screenshots and frame streams) and Input (the buttons and the
+//! touch screen).
 
 use std::{
     collections::HashMap,
@@ -12,7 +13,7 @@ use tonic::{Request, Response, Status, Streaming};
 
 use super::{
     Cdp, Reply, Streamed,
-    describe::{BUTTONS, DEVICE, PORT, SCREENS},
+    describe::{BUTTONS, DEVICE, PORT, SCREENS, TOUCH},
 };
 use crate::{
     host::{Frames, Shared},
@@ -187,19 +188,41 @@ fn buttons(controls: &HashMap<String, f64>) -> Result<u32, Status> {
     Ok(pressed)
 }
 
+/// The pen from pointer controls: on the bottom screen's pixel when
+/// pressed (clamped to the screen), lifted otherwise or when not given.
+fn pen(pointers: &HashMap<String, cdp::Pointer>) -> Result<Option<(u8, u8)>, Status> {
+    let mut pen = None;
+    for (id, pointer) in pointers {
+        if id != TOUCH {
+            return Err(Status::invalid_argument(format!(
+                "the DS's only pointer is {TOUCH:?}, not {id:?}"
+            )));
+        }
+        if !matches!(pointer.screen.as_str(), "" | "bottom") {
+            return Err(Status::invalid_argument("only the bottom screen is a touch screen"));
+        }
+        if pointer.pressed {
+            let x = pointer.x.clamp(0.0, 255.0) as u8;
+            let y = pointer.y.clamp(0.0, 191.0) as u8;
+            pen = Some((x, y));
+        }
+    }
+    Ok(pen)
+}
+
 impl Cdp {
     async fn apply_input(&self, request: cdp::SetInputRequest) -> Result<(), Status> {
         check_port(&request.port)?;
-        if !request.pointers.is_empty() {
-            return Err(Status::unimplemented("the touch screen is not emulated yet"));
-        }
         let pressed = buttons(&request.controls)?;
+        let pen = pen(&request.pointers)?;
         let frames = request.frames;
         self.host
             .call(move |m| {
                 m.input.buttons = pressed;
+                m.input.pen = pen;
                 m.input.frames = frames;
                 m.nds.set_buttons(pressed);
+                m.nds.set_touch(pen);
             })
             .await
     }
@@ -244,6 +267,7 @@ impl Input for Cdp {
             .call(|m| {
                 m.input = crate::host::HeldInput::default();
                 m.nds.set_buttons(0);
+                m.nds.set_touch(None);
             })
             .await?;
         Ok(Response::new(cdp::ReleaseInputReply {}))
