@@ -44,8 +44,11 @@ nds run <game.nds> [--frames N] [--screenshot out.png]
 
 ## Code Designer Studio
 
-The emulator will expose an opt-in gRPC debug server, like Ps2Emulator's,
-and Code Designer Studio gets a DS feature on top of it: see
+`nds run game.nds --debug-server 0 --port-file port.json` runs the game
+under an opt-in gRPC debug server speaking the Console Debug Protocol, the
+protocol Code Designer Studio drives every emulator with (as Ps2Emulator
+does): pause, step, breakpoints, memory, registers, disassembly, both
+screens and the buttons. See
 [docs/codedesigner-plugin.md](docs/codedesigner-plugin.md).
 
 ## Legal

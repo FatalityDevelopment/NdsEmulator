@@ -1,0 +1,207 @@
+//! What the emulation thread owns, and handing requests to it.
+//!
+//! The gRPC handlers run on the server's runtime; the [`Machine`] lives on
+//! the emulation thread. A handler wraps its work in a [`Job`], queues it
+//! and awaits the result, which the emulation thread produces the next
+//! time it calls [`crate::Server::serve`].
+
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+        mpsc::Sender,
+    },
+};
+
+use nds_cart::Rom;
+use nds_debug::Debugger;
+use nds_system::Nds;
+use tokio::sync::{broadcast, oneshot, watch};
+use tonic::Status;
+
+use crate::proto::event;
+
+/// A game the console runs.
+pub struct Game {
+    /// Its image.
+    pub rom: Rom,
+    /// Where it was loaded from.
+    pub path: PathBuf,
+}
+
+/// The console under the debugger, owned by the emulation thread.
+pub struct Machine {
+    /// The console.
+    pub nds: Nds,
+    /// The debugger clients control.
+    pub debugger: Debugger,
+    /// The running game, if any.
+    pub game: Option<Game>,
+    /// Buttons clients hold.
+    pub(crate) input: HeldInput,
+}
+
+impl Default for Machine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Machine {
+    /// A console without a game, not paused.
+    #[must_use]
+    pub fn new() -> Self {
+        Self { nds: Nds::new(), debugger: Debugger::new(), game: None, input: HeldInput::default() }
+    }
+
+    /// Direct-boots `rom` (loaded from `path`) on a fresh console.
+    /// Breakpoints stay.
+    pub fn boot(&mut self, rom: Rom, path: PathBuf) {
+        self.nds = Nds::new();
+        self.nds.direct_boot(&rom);
+        self.game = Some(Game { rom, path });
+        self.debugger.console_reset(&self.nds);
+    }
+
+    /// Reads and boots the game at `path`.
+    pub fn load(&mut self, path: PathBuf) -> Result<(), String> {
+        let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let rom = Rom::new(data).map_err(|e| format!("{}: {e}", path.display()))?;
+        self.boot(rom, path);
+        Ok(())
+    }
+
+    /// Powers the console off and on again: the game restarts.
+    pub fn reset(&mut self) {
+        match self.game.take() {
+            Some(game) => self.boot(game.rom, game.path),
+            None => self.unload(),
+        }
+    }
+
+    /// Removes the game: a console with no cartridge.
+    pub fn unload(&mut self) {
+        self.nds = Nds::new();
+        self.game = None;
+        self.debugger.console_reset(&self.nds);
+    }
+}
+
+/// Buttons held by clients (`Input.Set`).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct HeldInput {
+    /// Pressed buttons ([`nds_system::keys`]).
+    pub(crate) buttons: u32,
+    /// Frames left to hold them (0: until changed).
+    pub(crate) frames: u32,
+}
+
+impl HeldInput {
+    /// A frame ended: counts down a timed hold.
+    pub(crate) fn frame_done(&mut self) {
+        if self.frames > 0 {
+            self.frames -= 1;
+            if self.frames == 0 {
+                self.buttons = 0;
+            }
+        }
+    }
+}
+
+/// Work for the emulation thread.
+pub(crate) type Job = Box<dyn FnOnce(&mut Machine) + Send>;
+
+/// Both screens of one frame, as RGBA8.
+pub(crate) struct Frames {
+    pub(crate) frame: u64,
+    pub(crate) emulated_ns: u64,
+    /// Top, then bottom: 256×192 `0xFFRRGGBB`.
+    pub(crate) screens: [Vec<u32>; 2],
+}
+
+/// State shared by the handlers and the emulation thread.
+pub(crate) struct Shared {
+    pub(crate) events: broadcast::Sender<event::Kind>,
+    pub(crate) frames: watch::Sender<Option<Arc<Frames>>>,
+    /// Open `Frames` streams; frames are only captured while there are some.
+    pub(crate) frame_subscribers: AtomicUsize,
+    /// Frames completed, as of the last time the emulation thread said.
+    pub(crate) frame: AtomicU64,
+    /// Increases whenever `Describe` would answer differently.
+    pub(crate) revision: AtomicU64,
+}
+
+impl Shared {
+    pub(crate) fn new() -> Self {
+        Self {
+            events: broadcast::channel(4096).0,
+            frames: watch::channel(None).0,
+            frame_subscribers: AtomicUsize::new(0),
+            frame: AtomicU64::new(0),
+            revision: AtomicU64::new(1),
+        }
+    }
+
+    pub(crate) fn frame(&self) -> u64 {
+        self.frame.load(Ordering::Relaxed)
+    }
+
+    /// Tells subscribers the description changed.
+    pub(crate) fn description_changed(&self) {
+        let revision = self.revision.fetch_add(1, Ordering::Relaxed) + 1;
+        let _ = self
+            .events
+            .send(event::Kind::DescriptionChanged(crate::proto::DescriptionChanged { revision }));
+    }
+}
+
+/// The handlers' side of the job queue.
+#[derive(Clone)]
+pub(crate) struct Host {
+    pub(crate) jobs: Sender<Job>,
+    /// Jobs queued and not yet taken, so the emulation thread can shorten
+    /// its slices while someone waits.
+    pub(crate) pending: Arc<AtomicUsize>,
+}
+
+impl Host {
+    /// Runs `work` on the emulation thread and returns its result.
+    pub(crate) async fn call<R: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Machine) -> R + Send + 'static,
+    ) -> Result<R, Status> {
+        let (reply, result) = oneshot::channel();
+        self.pending.fetch_add(1, Ordering::Relaxed);
+        let job: Job = Box::new(move |machine| {
+            // The client may have gone; its answer is then not needed.
+            let _ = reply.send(work(machine));
+        });
+        if self.jobs.send(job).is_err() {
+            self.pending.fetch_sub(1, Ordering::Relaxed);
+            return Err(stopped());
+        }
+        result.await.map_err(|_| stopped())
+    }
+}
+
+fn stopped() -> Status {
+    Status::unavailable("the emulator has stopped")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HeldInput;
+
+    #[test]
+    fn timed_holds_release() {
+        let mut held = HeldInput { buttons: 1, frames: 2 };
+        held.frame_done();
+        assert_eq!(held.buttons, 1);
+        held.frame_done();
+        assert_eq!(held.buttons, 0);
+        let mut forever = HeldInput { buttons: 1, frames: 0 };
+        forever.frame_done();
+        assert_eq!(forever.buttons, 1);
+    }
+}

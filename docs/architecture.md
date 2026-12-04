@@ -33,10 +33,10 @@ GBATEK, with PX86-NintendoDS (our C# DS emulator) as the closest reference.
 | `video` ✱ | `nds-video` | VRAM banking, the 2D engines, display capture, the 3D geometry engine and rasterizer |
 | `spu` | `nds-spu` | Sound channels, capture, mixing |
 | `wifi` | `nds-wifi` | The wireless MAC/BB/RF registers, local and online play |
-| `debug` | `nds-debug` | The debugger engine: execution control per CPU, breakpoints, watchpoints, memory and register access, disassembly |
-| `debug-server` | `nds-debug-server` | The opt-in gRPC server over `nds-debug` (`proto/ndsdebug.proto`) |
+| `debug` ✱ | `nds-debug` | The debugger engine: execution control per CPU, breakpoints, memory spaces, registers, disassembly with control flow; later watchpoints |
+| `debug-server` ✱ | `nds-debug-server` | The opt-in gRPC server over `nds-debug`: the Console Debug Protocol (`proto/consoledbg/v1`) |
 | `mcp` | `nds-mcp` | The emulator MCP server (`nds mcp`), a client of the debug server |
-| `frontend` ✱ | `nds` | The CLI: `nds info`, `nds disasm`, `nds run` (headless, `--screenshot`); later the window and `--debug-server` |
+| `frontend` ✱ | `nds` | The CLI: `nds info`, `nds disasm`, `nds run` (headless, `--screenshot`, `--debug-server`); later the window |
 
 Dependencies point down the table: `system` uses `arm`, `cart`, `video`,
 `spu`, `wifi`; `debug` uses `system`; nothing below `debug-server` knows the
