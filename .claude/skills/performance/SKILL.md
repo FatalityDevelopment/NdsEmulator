@@ -16,7 +16,7 @@ performance is a first-class requirement, not a later phase.
 |---|---|
 | Fetch/decode/execute | `crates/arm/src/cpu.rs` (`step`), `crates/arm/src/arm/`, `crates/arm/src/thumb/` |
 | Bus dispatch | the ARM9 and ARM7 buses in `crates/system` (planned) |
-| Scanline rendering | `crates/video` 2D engines, 3D rasterizer (planned) |
+| Scanline rendering | `crates/video` 2D engines, 3D renderer (once per frame, at VBlank) |
 
 ## Rules for hot paths
 

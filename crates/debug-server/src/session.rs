@@ -21,6 +21,8 @@ const SLICES_PER_FRAME: u64 = 256;
 /// listening server costs nothing; the first request after a quiet spell
 /// waits for the frame to end.
 const ACTIVE_WINDOW: Duration = Duration::from_millis(250);
+/// How often a changed save is written to its file: every second.
+const AUTOSAVE_FRAMES: u64 = 60;
 /// How long a paused emulator waits for a request before checking whether
 /// it should stop.
 const PAUSED_WAIT: Duration = Duration::from_millis(20);
@@ -46,6 +48,7 @@ impl Session {
     pub fn run_frame(&mut self, stop: &AtomicBool) -> bool {
         let machine = &mut self.machine;
         machine.nds.set_buttons(machine.input.buttons);
+        machine.nds.set_touch(machine.input.pen);
         let frame = machine.nds.frames();
         loop {
             self.server.serve(&mut self.machine);
@@ -68,6 +71,11 @@ impl Session {
             machine.debugger.run(&mut machine.nds, slice);
         }
         self.machine.input.frame_done();
+        if self.machine.nds.frames() % AUTOSAVE_FRAMES == 0
+            && let Err(error) = self.machine.flush_save()
+        {
+            eprintln!("saving the game: {error}");
+        }
         self.server.publish(&mut self.machine);
         true
     }

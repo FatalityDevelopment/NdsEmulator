@@ -18,7 +18,9 @@ use nds_debug_server::{
         self as cdp, breakpoints_client::BreakpointsClient, code_client::CodeClient,
         execution_client::ExecutionClient, input_client::InputClient, media_client::MediaClient,
         memory_client::MemoryClient, registers_client::RegistersClient,
-        session_client::SessionClient, target_client::TargetClient,
+        search_client::SearchClient, session_client::SessionClient,
+        snapshots_client::SnapshotsClient, storage_client::StorageClient,
+        target_client::TargetClient, threads_client::ThreadsClient,
     },
 };
 use tokio_stream::StreamExt;
@@ -42,8 +44,13 @@ impl Drop for Running {
 /// Starts a session on a free loopback port with systest loaded, running
 /// frames until dropped.
 fn start() -> Running {
+    start_with("systest")
+}
+
+/// [`start`] with `tests/roms/<name>.nds`.
+fn start_with(name: &str) -> Running {
     let mut session = Session::start("127.0.0.1:0".parse().unwrap()).unwrap();
-    let rom = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/roms/systest.nds");
+    let rom = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../tests/roms/{name}.nds"));
     session.machine.load(rom).unwrap();
     let addr = session.server.local_addr();
     let stop = Arc::new(AtomicBool::new(false));
@@ -324,4 +331,323 @@ async fn watchpoints_report_the_access() {
     }
     breakpoints.remove(cdp::RemoveBreakpointRequest { id: set.id }).await.unwrap();
     execution.resume(cdp::ResumeRequest {}).await.unwrap();
+}
+
+#[tokio::test]
+async fn conditions_step_out_and_call_stacks() {
+    let running = start();
+    let channel = channel(running.addr).await;
+    let mut session = SessionClient::new(channel.clone());
+    let mut breakpoints = BreakpointsClient::new(channel.clone());
+    let mut execution = ExecutionClient::new(channel.clone());
+    let mut threads = ThreadsClient::new(channel.clone());
+    let mut target = TargetClient::new(channel.clone());
+    let description = target.describe(cdp::DescribeRequest {}).await.unwrap().into_inner();
+    for capability in ["breakpoints.condition", "execution.step-out", "call-stack"] {
+        assert!(description.capabilities.iter().any(|c| c == capability), "{capability}");
+    }
+
+    let breakpoint = |condition: &str| cdp::SetBreakpointRequest {
+        breakpoint: Some(cdp::Breakpoint {
+            kind: cdp::BreakpointKind::Execute.into(),
+            cpu: "arm9".into(),
+            address: Some(cdp::Address { space: "arm9".into(), address: 0xFFFF_0018 }),
+            condition: condition.into(),
+            enabled: true,
+            ..Default::default()
+        }),
+    };
+    let bad = breakpoints.set(breakpoint("r0 ==")).await.unwrap_err();
+    assert_eq!(bad.code(), tonic::Code::InvalidArgument);
+    let bad = breakpoints.set(breakpoint("nope == 1")).await.unwrap_err();
+    assert!(bad.message().contains("nope"), "{}", bad.message());
+
+    // The IRQ vector, taken only in IRQ mode (it always is): the condition
+    // is checked and echoed.
+    let mut events = session.events(cdp::EventsRequest { after: 0 }).await.unwrap().into_inner();
+    let set = breakpoints
+        .set(breakpoint("(cpsr & 0x1f) == 0x12 && pc == 0xffff0018"))
+        .await
+        .unwrap()
+        .into_inner()
+        .breakpoint
+        .unwrap();
+    assert_eq!(set.condition, "(cpsr & 0x1f) == 0x12 && pc == 0xffff0018");
+    let paused = loop {
+        let event = tokio::time::timeout(Duration::from_secs(10), events.next())
+            .await
+            .expect("no event")
+            .unwrap()
+            .unwrap();
+        if let Some(cdp::event::Kind::Paused(pause)) = event.kind {
+            break pause;
+        }
+    };
+    assert_eq!(paused.breakpoint_id, Some(set.id));
+    breakpoints.remove(cdp::RemoveBreakpointRequest { id: set.id }).await.unwrap();
+
+    let stack = threads
+        .call_stack(cdp::CallStackRequest { cpu: "arm9".into(), thread: String::new() })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(stack.frames[0].pc, 0xFFFF_0018);
+    let listed = threads.list(cdp::ListThreadsRequest { cpu: "arm7".into() }).await.unwrap();
+    assert!(listed.into_inner().threads.is_empty());
+
+    // Out of the vector: it has no prologue and `lr` is the interrupted
+    // code's, not a call's return, so step out refuses or runs to a return.
+    let out = execution
+        .step(cdp::StepRequest { cpu: "arm9".into(), kind: cdp::StepKind::Out.into(), count: 1 })
+        .await;
+    match out {
+        Ok(reply) => assert!(reply.into_inner().pause.is_some()),
+        Err(status) => assert_eq!(status.code(), tonic::Code::FailedPrecondition),
+    }
+    execution.resume(cdp::ResumeRequest {}).await.unwrap();
+}
+
+#[tokio::test]
+async fn searches_pointers_and_snapshots() {
+    let running = start();
+    let channel = channel(running.addr).await;
+    let mut memory = MemoryClient::new(channel.clone());
+    let mut search = SearchClient::new(channel.clone());
+    let mut snapshots = SnapshotsClient::new(channel.clone());
+    let mut execution = ExecutionClient::new(channel.clone());
+    execution.pause(cdp::PauseRequest {}).await.unwrap();
+
+    let write = |address: u64, data: &[u8]| cdp::WriteMemoryRequest {
+        address: Some(cdp::Address { space: "main-ram".into(), address }),
+        data: data.to_vec(),
+    };
+    // A pointer at 0x3F_0000 to a structure at 0x3F_0100 whose field
+    // (+8) holds a 32-bit counter, 12345.
+    memory.write(write(0x3F_0000, &0x023F_0100u32.to_le_bytes())).await.unwrap();
+    memory.write(write(0x3F_0108, &12345u32.to_le_bytes())).await.unwrap();
+    let range = |address, length| cdp::AddressRange { space: "main-ram".into(), address, length };
+    let value = |n: u64| Some(cdp::Value { bytes: Vec::new(), u64: Some(n) });
+
+    let snapshot = snapshots
+        .take(cdp::TakeSnapshotRequest { ranges: vec![range(0x3F_0000, 0x1000)], name: "a".into() })
+        .await
+        .unwrap()
+        .into_inner();
+    let status = search
+        .start(cdp::StartSearchRequest {
+            ranges: vec![range(0x3F_0000, 0x1_0000)],
+            r#type: cdp::ScanValueType::U32.into(),
+            comparison: cdp::ScanComparison::Equal.into(),
+            value: value(12345),
+            aligned: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!((status.results, status.scans), (1, 1));
+    memory.write(write(0x3F_0108, &12350u32.to_le_bytes())).await.unwrap();
+    let status = search
+        .next(cdp::NextSearchRequest {
+            comparison: cdp::ScanComparison::IncreasedBy.into(),
+            value: value(5),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!((status.results, status.scans), (1, 2));
+    let results = search
+        .results(cdp::SearchResultsRequest { offset: 0, limit: 10 })
+        .await
+        .unwrap()
+        .into_inner();
+    let found = &results.results[0];
+    assert_eq!(found.address.as_ref().unwrap().address, 0x3F_0108);
+    assert_eq!(found.value.as_ref().unwrap().u64, Some(12350));
+
+    let chains = search
+        .find_pointers(cdp::FindPointersRequest {
+            target: Some(cdp::Address { space: "main-ram".into(), address: 0x3F_0108 }),
+            ranges: vec![range(0x3F_0000, 0x1000)],
+            max_depth: 1,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .chains;
+    assert_eq!(chains[0].base.as_ref().unwrap().address, 0x023F_0000);
+    assert_eq!(chains[0].offsets, [8]);
+
+    // The counter changed since the snapshot.
+    let diff = snapshots
+        .diff(cdp::DiffSnapshotsRequest { from: snapshot.id.clone(), to: String::new(), limit: 0 })
+        .await
+        .unwrap()
+        .into_inner();
+    let change = &diff.changes[0];
+    assert_eq!(change.range.as_ref().unwrap().address, 0x3F_0108);
+    assert_eq!((change.before[0], change.after[0]), (0x39, 0x3E));
+    let history = snapshots
+        .history(cdp::SnapshotHistoryRequest { range: Some(range(0x3F_0108, 4)) })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(history.values[0].data, 12345u32.to_le_bytes());
+    snapshots.drop(cdp::DropSnapshotRequest { id: snapshot.id }).await.unwrap();
+    let listed = snapshots.list(cdp::ListSnapshotsRequest {}).await.unwrap().into_inner();
+    assert!(listed.snapshots.is_empty());
+
+    search.end(cdp::EndSearchRequest {}).await.unwrap();
+    let error = search.undo(cdp::UndoSearchRequest {}).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+}
+
+#[tokio::test]
+async fn the_touch_screen_takes_pointers() {
+    // spitest's ARM7 waits for the pen, then turns the touch screen's
+    // readings into pixels at RESULT7(3) = 0x0230_010C.
+    let running = start_with("spitest");
+    let channel = channel(running.addr).await;
+    let mut target = TargetClient::new(channel.clone());
+    let mut input = InputClient::new(channel.clone());
+    let mut memory = MemoryClient::new(channel.clone());
+
+    let description = target.describe(cdp::DescribeRequest {}).await.unwrap().into_inner();
+    let touch: Vec<_> = description.screens.iter().map(|s| (s.id.as_str(), s.touch)).collect();
+    assert_eq!(touch, [("top", false), ("bottom", true)]);
+    let controls = &description.input_ports[0].devices[0].controls;
+    assert!(
+        controls
+            .iter()
+            .any(|c| c.id == "touch" && c.kind == i32::from(cdp::InputControlKind::Pointer))
+    );
+    assert!(description.spaces.iter().any(|s| s.id == "firmware"));
+
+    let wrong = input
+        .set(cdp::SetInputRequest {
+            pointers: [(
+                "touch".to_string(),
+                cdp::Pointer { screen: "top".into(), ..Default::default() },
+            )]
+            .into(),
+            ..Default::default()
+        })
+        .await;
+    assert_eq!(wrong.unwrap_err().code(), tonic::Code::InvalidArgument);
+    let pen = cdp::Pointer { screen: "bottom".into(), x: 100.0, y: 50.0, pressed: true };
+    input
+        .set(cdp::SetInputRequest {
+            pointers: [("touch".to_string(), pen)].into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let mut results = [0u32; 4];
+    for _ in 0..500 {
+        let read = memory
+            .read(cdp::ReadMemoryRequest {
+                range: Some(cdp::AddressRange {
+                    space: "main-ram".into(),
+                    address: 0x30_0100,
+                    length: 16,
+                }),
+                peek: true,
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        for (k, word) in read.data.chunks_exact(4).enumerate() {
+            results[k] = u32::from_le_bytes(word.try_into().unwrap());
+        }
+        if results[0] == 0x600D_F00D {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(results[0], 0x600D_F00D, "spitest finished");
+    assert_eq!(results[3], 100 | 50 << 16, "touched at (100, 50)");
+    input.release(cdp::ReleaseInputRequest { port: String::new() }).await.unwrap();
+}
+
+#[tokio::test]
+async fn the_save_chip_is_storage() {
+    let running = start_with("savetest");
+    let channel = channel(running.addr).await;
+    let mut execution = ExecutionClient::new(channel.clone());
+    let mut storage = StorageClient::new(channel.clone());
+    let mut memory = MemoryClient::new(channel.clone());
+    let dir = std::env::temp_dir().join(format!("nds-storage-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("game.sav");
+    let _ = std::fs::remove_file(&path);
+
+    let slots = storage.list(cdp::ListStorageRequest {}).await.unwrap().into_inner().slots;
+    assert_eq!(slots[0].id, "cart-save");
+    assert!(slots[0].formats.iter().any(|f| f.id == "flash-512k" && f.sizes == [512 << 10]));
+
+    let create = |insert| cdp::CreateStorageRequest {
+        slot: "cart-save".into(),
+        format: "eeprom-64k".into(),
+        size: 0,
+        path: path.display().to_string(),
+        insert,
+    };
+    // Not while running: the chip is not hot-swappable.
+    let running_insert = storage.create(create(true)).await.unwrap_err();
+    assert_eq!(running_insert.code(), tonic::Code::FailedPrecondition);
+    std::fs::remove_file(&path).unwrap();
+    execution.pause(cdp::PauseRequest {}).await.unwrap();
+    let medium = storage.create(create(true)).await.unwrap().into_inner().medium.unwrap();
+    assert_eq!((medium.format.as_str(), medium.size), ("eeprom-64k", 64 << 10));
+    assert_eq!(storage.create(create(false)).await.unwrap_err().code(), tonic::Code::AlreadyExists);
+
+    memory
+        .write(cdp::WriteMemoryRequest {
+            address: Some(cdp::Address { space: "cart-save".into(), address: 0x10 }),
+            data: vec![1, 2, 3],
+        })
+        .await
+        .unwrap();
+    storage.flush(cdp::FlushStorageRequest { slot: String::new() }).await.unwrap();
+    let file = std::fs::read(&path).unwrap();
+    assert_eq!((file.len(), &file[0x10..0x13]), (64 << 10, &[1, 2, 3][..]));
+    let eject = storage.eject(cdp::EjectStorageRequest { slot: "cart-save".into() }).await;
+    assert_eq!(eject.unwrap_err().code(), tonic::Code::FailedPrecondition);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
+async fn the_sound_streams() {
+    // soundtest ends with channel 8 playing a square wave panned left.
+    let running = start_with("soundtest");
+    let channel = channel(running.addr).await;
+    let mut target = TargetClient::new(channel.clone());
+    let mut media = MediaClient::new(channel.clone());
+    let description = target.describe(cdp::DescribeRequest {}).await.unwrap().into_inner();
+    assert!(description.capabilities.contains(&"media.audio".to_string()));
+
+    let mut stream = media.audio(cdp::AudioRequest {}).await.unwrap().into_inner();
+    let mut heard = false;
+    for _ in 0..200 {
+        let chunk = tokio::time::timeout(Duration::from_secs(10), stream.next())
+            .await
+            .expect("no audio")
+            .unwrap()
+            .unwrap();
+        assert_eq!((chunk.sample_rate, chunk.channels), (32_728, 2));
+        assert_eq!(chunk.pcm.len() % 4, 0);
+        let left: Vec<i16> = chunk
+            .pcm
+            .chunks_exact(4)
+            .map(|frame| i16::from_le_bytes([frame[0], frame[1]]))
+            .collect();
+        if left.contains(&-0x8000) && left.contains(&0x7FC0) {
+            heard = true;
+            break;
+        }
+    }
+    assert!(heard, "the square wave was never heard");
 }

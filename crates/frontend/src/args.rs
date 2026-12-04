@@ -3,6 +3,8 @@
 
 use std::net::SocketAddr;
 
+use nds_system::backup::SaveType;
+
 /// What `nds` was asked to do.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Command {
@@ -35,10 +37,18 @@ pub(crate) enum Command {
         frames: Option<u64>,
         /// Save both screens (top above bottom) as a PNG here at the end.
         screenshot: Option<String>,
+        /// Record the sound to this WAV file.
+        wav: Option<String>,
         /// Serve the debug server here.
         debug_server: Option<SocketAddr>,
         /// With a debug server: write where it listens here.
         port_file: Option<String>,
+        /// A firmware dump to use instead of the generated image.
+        firmware: Option<String>,
+        /// Start the clock at this Unix time instead of the host's.
+        time: Option<i64>,
+        /// The save chip's type, instead of the save's size or detection.
+        save_type: Option<SaveType>,
     },
     /// Serve the MCP debugger tools over stdio for a running debug server.
     Mcp {
@@ -65,11 +75,23 @@ usage:
   nds disasm <game.nds> [--arm7] [--thumb] [--count N]
                                   disassemble the ARM9 (or ARM7) binary from its
                                   entry point (default 32 instructions)
-  nds run <game.nds> [--frames N] [--screenshot out.png]
+  nds run <game.nds> [--frames N] [--screenshot out.png] [--wav out.wav]
           [--debug-server <port | address:port> [--port-file <path>]]
+          [--firmware <firmware.bin>] [--time <unix time>] [--save-type <type>]
                                   direct-boot the game and run N frames headless
                                   (default 60), print both CPUs' state and save
-                                  both screens as a 256x384 PNG.
+                                  both screens as a 256x384 PNG; --wav records
+                                  the sound (16-bit stereo, 32728 Hz).
+                                  --firmware uses your console's firmware dump
+                                  (user settings, touch calibration) instead of
+                                  the generated one; the clock starts at the
+                                  host's time (UTC) or at --time. The game's
+                                  save is <game>.sav beside it, written when
+                                  it changes; its chip comes from the file's
+                                  size or the game's first command, or
+                                  --save-type (none, eeprom-512, eeprom-8k,
+                                  eeprom-64k, eeprom-128k, fram-32k,
+                                  flash-256k, flash-512k, flash-1m, flash-8m)
                                   --debug-server serves the Console Debug
                                   Protocol (gRPC) for Code Designer Studio and
                                   other debuggers; a bare port listens on
@@ -127,13 +149,18 @@ pub(crate) fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, S
             let mut rom = None;
             let mut frames = None;
             let mut screenshot = None;
+            let mut wav = None;
             let mut debug_server = None;
             let mut port_file = None;
+            let mut firmware = None;
+            let mut time = None;
+            let mut save_type = None;
             while let Some(arg) = args.next() {
                 match arg.as_str() {
                     "--screenshot" => {
                         screenshot = Some(args.next().ok_or("--screenshot needs a file name")?);
                     }
+                    "--wav" => wav = Some(args.next().ok_or("--wav needs a file name")?),
                     "--frames" => {
                         let value = args.next().ok_or("--frames needs a number")?;
                         let count =
@@ -147,6 +174,20 @@ pub(crate) fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, S
                     "--port-file" => {
                         port_file = Some(args.next().ok_or("--port-file needs a file name")?);
                     }
+                    "--firmware" => {
+                        firmware = Some(args.next().ok_or("--firmware needs a file name")?);
+                    }
+                    "--save-type" => {
+                        let value = args.next().ok_or("--save-type needs a type")?;
+                        let names: Vec<&str> = SaveType::ALL.iter().map(|t| t.name()).collect();
+                        save_type = Some(SaveType::from_name(&value).ok_or_else(|| {
+                            format!("unknown save type {value} ({})", names.join(", "))
+                        })?);
+                    }
+                    "--time" => {
+                        let value = args.next().ok_or("--time needs a Unix time")?;
+                        time = Some(value.parse().map_err(|_| format!("bad Unix time {value}"))?);
+                    }
                     flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
                     _ if rom.is_some() => return Err(format!("unexpected argument {arg}")),
                     _ => rom = Some(arg),
@@ -156,7 +197,20 @@ pub(crate) fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, S
             if port_file.is_some() && debug_server.is_none() {
                 return Err("--port-file works with --debug-server".into());
             }
-            Ok(Command::Run { rom, frames, screenshot, debug_server, port_file })
+            if wav.is_some() && debug_server.is_some() {
+                return Err("--wav records plain runs (debuggers stream the sound)".into());
+            }
+            Ok(Command::Run {
+                rom,
+                frames,
+                screenshot,
+                wav,
+                debug_server,
+                port_file,
+                firmware,
+                time,
+                save_type,
+            })
         }
         "mcp" => {
             let (mut attach, mut readonly) = (None, false);
@@ -229,8 +283,12 @@ mod tests {
                 rom: "game.nds".into(),
                 frames: Some(600),
                 screenshot: Some("out.png".into()),
+                wav: None,
                 debug_server: None,
                 port_file: None,
+                firmware: None,
+                time: None,
+                save_type: None,
             })
         );
         assert_eq!(
@@ -239,11 +297,20 @@ mod tests {
                 rom: "game.nds".into(),
                 frames: None,
                 screenshot: None,
+                wav: None,
                 debug_server: None,
                 port_file: None,
+                firmware: None,
+                time: None,
+                save_type: None,
             })
         );
         assert!(parse_str("run game.nds --screenshot").is_err());
+        let Ok(Command::Run { wav, .. }) = parse_str("run game.nds --wav out.wav") else {
+            panic!()
+        };
+        assert_eq!(wav.as_deref(), Some("out.wav"));
+        assert!(parse_str("run game.nds --wav out.wav --debug-server 0").is_err());
         assert!(parse_str("run --frames 5").is_err());
     }
 
@@ -263,6 +330,19 @@ mod tests {
         };
         assert_eq!(debug_server, Some(SocketAddr::from(([0, 0, 0, 0], 28200))));
         assert!(parse_str("run game.nds --port-file p.json").is_err());
+        let Ok(Command::Run { firmware, time, .. }) =
+            parse_str("run game.nds --firmware fw.bin --time 1796391930")
+        else {
+            panic!()
+        };
+        assert_eq!((firmware.as_deref(), time), (Some("fw.bin"), Some(1_796_391_930)));
+        assert!(parse_str("run game.nds --time soon").is_err());
+        let Ok(Command::Run { save_type, .. }) = parse_str("run game.nds --save-type flash-1m")
+        else {
+            panic!()
+        };
+        assert_eq!(save_type, Some(nds_system::backup::SaveType::Flash1M));
+        assert!(parse_str("run game.nds --save-type sram").is_err());
         assert!(parse_str("run game.nds --debug-server nowhere").is_err());
     }
 

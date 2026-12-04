@@ -33,12 +33,18 @@ pub mod source {
     }
     /// Keypad.
     pub const KEYPAD: u32 = 1 << 12;
+    /// The real-time clock (ARM7).
+    pub const RTC: u32 = 1 << 7;
+    /// An SPI transfer finished (ARM7).
+    pub const SPI: u32 = 1 << 23;
     /// IPC sync request from the other CPU.
     pub const IPC_SYNC: u32 = 1 << 16;
     /// IPC send FIFO became empty.
     pub const IPC_SEND_EMPTY: u32 = 1 << 17;
     /// IPC receive FIFO became not empty.
     pub const IPC_RECV_NOT_EMPTY: u32 = 1 << 18;
+    /// The geometry FIFO's condition from GXSTAT (ARM9).
+    pub const GXFIFO: u32 = 1 << 21;
 }
 
 /// One CPU's interrupt registers.

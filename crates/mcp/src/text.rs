@@ -2,6 +2,8 @@
 
 use std::fmt::Write as _;
 
+use nds_debug_server::proto::{ScanComparison, ScanValueType};
+
 /// A number written in decimal or `0x` hex, with `_` separators allowed.
 pub(crate) fn number(text: &str) -> Result<u64, String> {
     let clean = text.trim().replace('_', "");
@@ -49,6 +51,73 @@ pub(crate) fn hex_dump(base: u64, data: &[u8]) -> String {
     out
 }
 
+/// A search value type by name: `u8`…`u64`, `i8`…`i64`, `f32`, `f64`,
+/// `bytes` or `string` (default `u32`).
+pub(crate) fn value_type(name: Option<&str>) -> Result<ScanValueType, String> {
+    use ScanValueType as T;
+    Ok(match name.unwrap_or("u32").to_ascii_lowercase().as_str() {
+        "u8" => T::U8,
+        "u16" => T::U16,
+        "u32" => T::U32,
+        "u64" => T::U64,
+        "i8" | "s8" => T::I8,
+        "i16" | "s16" => T::I16,
+        "i32" | "s32" => T::I32,
+        "i64" | "s64" => T::I64,
+        "f32" | "float" => T::F32,
+        "f64" | "double" => T::F64,
+        "bytes" => T::Bytes,
+        "string" | "text" => T::String,
+        other => return Err(format!("unknown value type `{other}`")),
+    })
+}
+
+/// A value of `value_type` written as text, as little-endian bytes:
+/// numbers in decimal or `0x` hex (negative for signed types), floats as
+/// decimals, `bytes` as hex, `string` as itself.
+pub(crate) fn value(value_type: ScanValueType, text: &str) -> Result<Vec<u8>, String> {
+    use ScanValueType as T;
+    let text = text.trim();
+    let int = |size: usize| -> Result<Vec<u8>, String> {
+        let n = match text.strip_prefix('-') {
+            Some(rest) => number(rest).map(|n| (n as i64).wrapping_neg() as u64)?,
+            None => number(text)?,
+        };
+        Ok(n.to_le_bytes()[..size].to_vec())
+    };
+    let float = |text: &str| text.parse::<f64>().map_err(|_| format!("`{text}` is not a number"));
+    match value_type {
+        T::U8 | T::I8 => int(1),
+        T::U16 | T::I16 => int(2),
+        T::U32 | T::I32 | T::Unspecified => int(4),
+        T::U64 | T::I64 => int(8),
+        T::F32 => Ok((float(text)? as f32).to_le_bytes().to_vec()),
+        T::F64 => Ok(float(text)?.to_le_bytes().to_vec()),
+        T::Bytes => bytes(text),
+        T::String => Ok(text.as_bytes().to_vec()),
+    }
+}
+
+/// A search comparison by name (default `equal`).
+pub(crate) fn comparison(name: Option<&str>) -> Result<ScanComparison, String> {
+    use ScanComparison as C;
+    Ok(match name.unwrap_or("equal").to_ascii_lowercase().replace(['-', ' '], "_").as_str() {
+        "equal" | "==" | "=" => C::Equal,
+        "not_equal" | "!=" => C::NotEqual,
+        "greater" | ">" => C::Greater,
+        "less" | "<" => C::Less,
+        "between" => C::Between,
+        "changed" => C::Changed,
+        "unchanged" => C::Unchanged,
+        "increased" => C::Increased,
+        "decreased" => C::Decreased,
+        "increased_by" => C::IncreasedBy,
+        "decreased_by" => C::DecreasedBy,
+        "unknown" => C::Unknown,
+        other => return Err(format!("unknown comparison `{other}`")),
+    })
+}
+
 /// A CPU id from a tool argument: `arm9` (the default) or `arm7`.
 pub(crate) fn cpu(text: Option<&str>) -> Result<&'static str, String> {
     match text.unwrap_or("arm9").to_ascii_lowercase().as_str() {
@@ -91,6 +160,20 @@ mod tests {
         assert!(address("0x1_0000_0000").is_err());
         assert_eq!(bytes("00 00 a0 e3"), Ok(vec![0, 0, 0xA0, 0xE3]));
         assert!(bytes("abc").is_err());
+    }
+
+    #[test]
+    fn search_values() {
+        let t = |name| value_type(Some(name)).unwrap();
+        assert_eq!(value(t("u16"), "0x1234"), Ok(vec![0x34, 0x12]));
+        assert_eq!(value(t("i8"), "-1"), Ok(vec![0xFF]));
+        assert_eq!(value(t("f32"), "1.5"), Ok(1.5f32.to_le_bytes().to_vec()));
+        assert_eq!(value(t("string"), "MARIO"), Ok(b"MARIO".to_vec()));
+        assert_eq!(value(t("bytes"), "de ad"), Ok(vec![0xDE, 0xAD]));
+        assert!(value(t("u32"), "x").is_err());
+        assert!(value_type(Some("u24")).is_err());
+        assert_eq!(comparison(Some("increased-by")), Ok(ScanComparison::IncreasedBy));
+        assert!(comparison(Some("bigger")).is_err());
     }
 
     #[test]

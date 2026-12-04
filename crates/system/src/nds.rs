@@ -147,6 +147,36 @@ impl Probe for NoProbe {
     }
 }
 
+/// Where the real-time clock starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Clock {
+    /// At this Unix time (UTC), the same in every run.
+    Fixed(i64),
+    /// At the host's time (UTC) when the console is made.
+    Host,
+}
+
+impl Default for Clock {
+    fn default() -> Self {
+        Self::Fixed(crate::rtc::EPOCH_2000)
+    }
+}
+
+/// What a console is made with beyond its fixed hardware.
+#[derive(Clone, Debug, Default)]
+pub struct Config {
+    /// The cartridge's save (a `.sav` file); `None` = a blank chip.
+    pub save: Option<Vec<u8>>,
+    /// The save chip's type; `None` = from the save's size, or detected
+    /// from the game's first command.
+    pub save_type: Option<crate::backup::SaveType>,
+    /// A firmware dump (256 KiB) the user supplies; `None` uses the
+    /// generated image.
+    pub firmware: Option<Vec<u8>>,
+    /// Where the clock starts.
+    pub clock: Clock,
+}
+
 /// A Nintendo DS.
 pub struct Nds {
     /// The ARM946E-S.
@@ -182,6 +212,27 @@ impl Nds {
             slice_end: None,
         };
         nds.hw.map_tcm(nds.arm9.cp15());
+        nds
+    }
+
+    /// A console at power-on made with `config`'s firmware and clock.
+    #[must_use]
+    pub fn with_config(config: &Config) -> Self {
+        let mut nds = Self::new();
+        if let Some(image) = &config.firmware {
+            nds.hw.spi.firmware = crate::firmware::Firmware::from_image(image.clone());
+        }
+        let time = match config.clock {
+            Clock::Fixed(time) => time,
+            Clock::Host => std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(crate::rtc::EPOCH_2000, |d| d.as_secs() as i64),
+        };
+        nds.hw.rtc.set_time(time, 0);
+        nds.hw.slot.backup = match &config.save {
+            Some(save) => crate::backup::Backup::with_data(save.clone(), config.save_type),
+            None => crate::backup::Backup::new(config.save_type),
+        };
         nds
     }
 
@@ -333,6 +384,15 @@ impl Nds {
         self.hw.screens()
     }
 
+    /// Moves the sound made since the last call to the end of `out`:
+    /// interleaved left/right 16-bit samples at
+    /// [`SAMPLE_RATE`](nds_spu::SAMPLE_RATE). At most a second is kept.
+    pub fn take_audio(&mut self, out: &mut Vec<i16>) {
+        let now = self.hw.scheduler.now();
+        self.hw.sync_sound(now);
+        self.hw.spu.drain(out);
+    }
+
     // ── Input ───────────────────────────────────────────────────────────
 
     /// Sets the pressed buttons (see [`keys`](crate::keys)).
@@ -340,6 +400,11 @@ impl Nds {
         let keyinput = !(pressed as u16) & 0x03FF;
         let extkeyin = !((pressed >> 10) as u16) & 0x03;
         self.hw.set_keys(keyinput, extkeyin);
+    }
+
+    /// Touches the bottom screen at pixel (x, y), or lifts the pen.
+    pub fn set_touch(&mut self, pen: Option<(u8, u8)>) {
+        self.hw.set_pen(pen);
     }
 }
 

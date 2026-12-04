@@ -3,12 +3,13 @@
 //!
 //! Per line: each enabled BG layer into its line buffer (text, affine,
 //! extended affine with 16-bit map entries, 256-colour or direct-colour
-//! bitmap, the large bitmap of mode 6; BG0 is the 3D layer when DISPCNT
-//! bit 3 is set, transparent until the 3D engine exists), then the sprites
-//! (normal and affine, 16/256 colours, bitmap sprites, the OBJ window),
-//! then the window mask, then per pixel the two topmost layers (a sprite
-//! beats a BG of the same priority, a lower BG number beats a higher one)
-//! and BLDCNT's effect.
+//! bitmap, the large bitmap of mode 6; on engine A BG0 is the 3D engine's
+//! picture when DISPCNT bit 3 is set, scrolled by BG0HOFS), then the
+//! sprites (normal and affine, 16/256 colours, bitmap sprites, the OBJ
+//! window), then the window mask, then per pixel the two topmost layers (a
+//! sprite beats a BG of the same priority, a lower BG number beats a higher
+//! one) and BLDCNT's effect. A translucent 3D pixel on top of a second
+//! target blends by its own alpha, like a semi-transparent sprite.
 //!
 //! | BG mode | BG0 | BG1 | BG2 | BG3 |
 //! |---|---|---|---|---|
@@ -46,6 +47,8 @@ pub(crate) struct Lines {
     obj_flags: [u8; WIDTH],
     obj_alpha: [u8; WIDTH],
     obj_window: [bool; WIDTH],
+    /// The 3D layer's alpha (0–31), where BG0 is 3D.
+    alpha3d: [u8; WIDTH],
     /// The layers (bits 0–4) and effects (bit 5) each pixel's window allows.
     window: [u8; WIDTH],
 }
@@ -59,6 +62,7 @@ impl Default for Lines {
             obj_flags: [0; WIDTH],
             obj_alpha: [0; WIDTH],
             obj_window: [false; WIDTH],
+            alpha3d: [0; WIDTH],
             window: [0; WIDTH],
         }
     }
@@ -135,8 +139,8 @@ impl Engine {
                 Kind::Affine => self.affine_bg(bg, mem),
                 Kind::Extended => self.extended(bg, mem),
                 Kind::LargeBitmap => self.large_bitmap(mem),
-                // The 3D layer is transparent until the 3D engine exists.
-                Kind::ThreeD | Kind::None => {}
+                Kind::ThreeD => self.three_d(line, mem),
+                Kind::None => {}
             }
         }
         self.lines.obj.fill(0);
@@ -145,10 +149,31 @@ impl Engine {
             self.objects(line, mem);
         }
         self.window_mask(line);
-        self.compose(mem, rgb);
+        // Composing with or without the 3D layer's own blending, chosen
+        // once per line so the 2D-only path pays nothing for it.
+        if self.bg_kind(0, mode) == Kind::ThreeD {
+            self.compose::<true>(mem, rgb);
+        } else {
+            self.compose::<false>(mem, rgb);
+        }
     }
 
     // ── Backgrounds ─────────────────────────────────────────────────────
+
+    /// BG0 as the 3D engine's picture, scrolled by BG0HOFS.
+    fn three_d(&mut self, line: usize, mem: &Memory<'_>) {
+        let Some(gpu3d) = mem.gpu3d else { return };
+        let (color, alpha) = gpu3d.line(line);
+        let hofs = usize::from(self.reg(0x10) & 0x1FF);
+        for x in 0..WIDTH {
+            // A 512-dot wide layer: the right half is empty.
+            let sx = (x + hofs) & 0x1FF;
+            if sx < WIDTH {
+                self.lines.bg[0][x] = color[sx];
+                self.lines.alpha3d[x] = alpha[sx];
+            }
+        }
+    }
 
     fn ext_palette_color(&self, mem: &Memory<'_>, bg: usize, palette: usize, index: usize) -> u16 {
         let mut slot = bg;
@@ -491,7 +516,7 @@ impl Engine {
         }
     }
 
-    fn compose(&self, mem: &Memory<'_>, rgb: &mut [u16; WIDTH]) {
+    fn compose<const THREE_D: bool>(&self, mem: &Memory<'_>, rgb: &mut [u16; WIDTH]) {
         let backdrop = mem.palette(0);
         let bldcnt = self.reg(0x50);
         let effect = (bldcnt >> 6) & 3;
@@ -543,7 +568,13 @@ impl Engine {
             let [(top_layer, top_color), (second_layer, second_color)] = top;
             let second_is_target = bldcnt & (0x100 << second_layer) != 0;
             let flags = l.obj_flags[x];
-            let result = if top_layer == LAYER_OBJ && flags & 3 != 0 && second_is_target {
+            let result = if THREE_D && top_layer == 0 && l.alpha3d[x] < 31 && second_is_target {
+                let alpha3d = u32::from(l.alpha3d[x]);
+                // A translucent 3D pixel blends by its own alpha, whatever
+                // BLDCNT's effect and the window say.
+                let (a, b) = (channels(top_color), channels(second_color));
+                pack(std::array::from_fn(|i| (a[i] * (alpha3d + 1) + b[i] * (31 - alpha3d)) >> 5))
+            } else if top_layer == LAYER_OBJ && flags & 3 != 0 && second_is_target {
                 // Semi-transparent and bitmap sprites always blend onto a
                 // second target, whatever the window says.
                 let (a, b) = if flags & 2 != 0 {

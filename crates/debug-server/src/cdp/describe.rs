@@ -16,6 +16,9 @@ pub(crate) const SCREENS: [&str; 2] = ["top", "bottom"];
 pub(crate) const PORT: &str = "builtin";
 pub(crate) const DEVICE: &str = "nds-builtin";
 
+/// The touch screen's pointer control.
+pub(crate) const TOUCH: &str = "touch";
+
 /// The buttons: control id, name, KEYINPUT/EXTKEYIN bit.
 pub(crate) const BUTTONS: [(&str, &str, u32); 12] = [
     ("a", "A", keys::A),
@@ -50,7 +53,7 @@ pub(crate) fn describe(machine: &Machine, revision: u64) -> cdp::TargetDescripti
         spaces: SPACES.iter().map(|s| memory_space(machine, s)).collect(),
         screens: screens(),
         input_ports: vec![input_port()],
-        storage: Vec::new(),
+        storage: vec![super::storage::slot(machine)],
         expansions: Vec::new(),
         cheat_formats: Vec::new(),
         capabilities: CAPABILITIES.iter().map(|&c| c.into()).collect(),
@@ -186,8 +189,7 @@ fn screens() -> Vec<cdp::Screen> {
         height: 192,
         aspect_x: 4,
         aspect_y: 3,
-        // The touch screen is not emulated yet (it needs the SPI bus).
-        touch: false,
+        touch: id == SCREENS[1],
         layout_group: "nds".into(),
         placement: placement.into(),
     })
@@ -211,6 +213,14 @@ fn input_port() -> cdp::InputPort {
                     max: 1.0,
                     pressure: false,
                 })
+                .chain([cdp::InputControl {
+                    id: TOUCH.into(),
+                    name: "Touch screen".into(),
+                    kind: cdp::InputControlKind::Pointer.into(),
+                    min: 0.0,
+                    max: 0.0,
+                    pressure: false,
+                }])
                 .collect(),
         }],
         current_device: DEVICE.into(),

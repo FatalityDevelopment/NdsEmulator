@@ -11,6 +11,8 @@
 //! ARM9 timings: immediate, VBlank, HBlank, display start, main memory
 //! display, DS cartridge, GBA cartridge, geometry FIFO. ARM7: immediate,
 //! VBlank, DS cartridge, wifi/GBA cartridge. Transfers complete instantly.
+//! A geometry FIFO transfer moves at most 112 words per start, started
+//! while the FIFO is less than half full, until its count is done.
 //!
 //! Reference: GBATEK "DS DMA Transfers".
 
@@ -25,8 +27,10 @@ pub enum Timing {
     HBlank,
     /// When the cartridge has a word ready.
     Cartridge,
+    /// While the geometry FIFO is less than half full (ARM9).
+    GeometryFifo,
     /// Anything not emulated yet (display sync, main memory display, GBA
-    /// slot, geometry FIFO, wifi).
+    /// slot, wifi).
     Other,
 }
 
@@ -43,6 +47,8 @@ pub struct Channel {
     pub(crate) src: u32,
     /// The running destination address.
     pub(crate) dst: u32,
+    /// Units left of a geometry FIFO transfer.
+    pub(crate) remaining: u32,
 }
 
 /// One CPU's channels.
@@ -85,6 +91,7 @@ impl Dma {
                 1 => Timing::VBlank,
                 2 => Timing::HBlank,
                 5 => Timing::Cartridge,
+                7 => Timing::GeometryFifo,
                 _ => Timing::Other,
             }
         }
@@ -115,6 +122,7 @@ impl Dma {
         if !was_enabled && value & (1 << 31) != 0 {
             channel.src = channel.source & address_mask(arm7, n, true);
             channel.dst = channel.dest & address_mask(arm7, n, false);
+            self.channels[n].remaining = self.count(n);
             return self.timing(n) == Timing::Immediate;
         }
         false

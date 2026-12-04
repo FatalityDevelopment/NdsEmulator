@@ -1,14 +1,17 @@
 //! The Console Debug Protocol services over the debugger engine.
 //!
 //! Served: Target, Session, Execution, Breakpoints, Memory, Registers,
-//! Code, Media and Input. Methods for features the DS does not have yet
-//! (watchpoints, the assembler, audio, the touch screen) answer
-//! UNIMPLEMENTED, and Describe's capabilities leave them out so clients
-//! grey them out.
+//! Code, Threads (call stacks), Search, Snapshots, Media, Input and
+//! Storage (the save chip). Methods for features the DS does not have yet
+//! (the assembler, audio) answer UNIMPLEMENTED, and Describe's
+//! capabilities leave them out so clients grey them out.
 
 mod debug;
 pub(crate) mod describe;
 mod media;
+mod search;
+mod storage;
+mod threads;
 
 use std::{path::PathBuf, sync::Arc, sync::atomic::Ordering};
 
@@ -31,8 +34,12 @@ use crate::{
         media_server::MediaServer,
         memory_server::MemoryServer,
         registers_server::RegistersServer,
+        search_server::SearchServer,
         session_server::{Session, SessionServer},
+        snapshots_server::SnapshotsServer,
+        storage_server::StorageServer,
         target_server::{Target, TargetServer},
+        threads_server::ThreadsServer,
     },
 };
 
@@ -40,7 +47,7 @@ use crate::{
 const VERSION: &str = "1.0";
 
 /// The services served, for `Hello`.
-const SERVICES: [&str; 9] = [
+const SERVICES: [&str; 13] = [
     "consoledbg.v1.Target",
     "consoledbg.v1.Session",
     "consoledbg.v1.Execution",
@@ -48,24 +55,36 @@ const SERVICES: [&str; 9] = [
     "consoledbg.v1.Memory",
     "consoledbg.v1.Registers",
     "consoledbg.v1.Code",
+    "consoledbg.v1.Threads",
+    "consoledbg.v1.Search",
+    "consoledbg.v1.Snapshots",
     "consoledbg.v1.Media",
     "consoledbg.v1.Input",
+    "consoledbg.v1.Storage",
 ];
 
 /// Optional features implemented (see the protocol's capabilities.md).
 /// Every one holds for both CPUs.
-pub(crate) const CAPABILITIES: [&str; 11] = [
+pub(crate) const CAPABILITIES: [&str; 19] = [
     "breakpoints.exec",
     "breakpoints.memory",
+    "breakpoints.condition",
     "breakpoints.log",
     "execution.step-over",
+    "execution.step-out",
     "execution.run-to",
     "execution.frame-advance",
     "execution.reset",
     "memory.peek",
     "code.disassemble",
+    "call-stack",
+    "search",
+    "snapshots",
+    "snapshots.history",
     "input.inject",
+    "media.audio",
     "media.frames.png",
+    "storage.create",
 ];
 
 /// The CDP services.
@@ -97,8 +116,12 @@ impl Cdp {
             .add_service(limited!(MemoryServer, self.clone()))
             .add_service(limited!(RegistersServer, self.clone()))
             .add_service(limited!(CodeServer, self.clone()))
+            .add_service(limited!(ThreadsServer, self.clone()))
+            .add_service(limited!(SearchServer, self.clone()))
+            .add_service(limited!(SnapshotsServer, self.clone()))
             .add_service(limited!(MediaServer, self.clone()))
-            .add_service(limited!(InputServer, self));
+            .add_service(limited!(InputServer, self.clone()))
+            .add_service(limited!(StorageServer, self));
         routes.routes()
     }
 }
@@ -118,6 +141,7 @@ pub(crate) fn debug_error(error: DebugError) -> Status {
         DebugError::NotPaused => Status::failed_precondition(error.to_string()),
         DebugError::NoSuchBreakpoint(_) => Status::not_found(error.to_string()),
         DebugError::BadBreakpoint(_) => Status::invalid_argument(error.to_string()),
+        DebugError::NoCaller => Status::failed_precondition(error.to_string()),
     }
 }
 
@@ -346,20 +370,22 @@ impl Execution for Cdp {
         let count = request.count.max(1);
         let kind = cdp::StepKind::try_from(request.kind).unwrap_or(cdp::StepKind::Into);
         let pause = match kind {
-            cdp::StepKind::Out => {
-                return Err(Status::unimplemented("step out is not available yet"));
-            }
             cdp::StepKind::Into | cdp::StepKind::Unspecified => self
                 .host
                 .call(move |m| m.debugger.step(&mut m.nds, cpu, u64::from(count)))
                 .await?
                 .map_err(debug_error)?,
-            cdp::StepKind::Over => self
+            cdp::StepKind::Over | cdp::StepKind::Out => self
                 .host
                 .call(move |m| {
+                    let out = kind == cdp::StepKind::Out;
                     let mut pause = None;
                     for _ in 0..count {
-                        pause = m.debugger.step_over(&mut m.nds, cpu)?;
+                        pause = if out {
+                            m.debugger.step_out(&mut m.nds, cpu)?
+                        } else {
+                            m.debugger.step_over(&mut m.nds, cpu)?
+                        };
                         // A call still running, or a breakpoint, ends the steps.
                         match &pause {
                             Some(p) if p.reason == StopReason::Step => {}
@@ -370,7 +396,7 @@ impl Execution for Cdp {
                         reason: StopReason::Step,
                         cpu: Some(cpu),
                         pcs: pcs_now(m),
-                        message: "the call has not returned yet; it pauses when it does".into(),
+                        message: "the function has not returned yet; it pauses when it does".into(),
                         access: None,
                     }))
                 })

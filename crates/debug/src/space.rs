@@ -13,7 +13,7 @@
 
 use std::ops::Range;
 
-use nds_system::{BIOS7_SIZE, BIOS9_SIZE, Hardware, MAIN_RAM_SIZE, Nds};
+use nds_system::{BIOS7_SIZE, BIOS9_SIZE, Hardware, MAIN_RAM_SIZE, Nds, firmware::FIRMWARE_SIZE};
 
 use crate::Cpu;
 
@@ -152,6 +152,11 @@ const OAM: &[Region] = &[
 ];
 const BIOS9: [Region; 1] = whole("bios9", "ARM9 BIOS", BIOS9_SIZE as u32, RegionKind::Rom);
 const BIOS7: [Region; 1] = whole("bios7", "ARM7 BIOS", BIOS7_SIZE as u32, RegionKind::Rom);
+const FIRMWARE: [Region; 3] = [
+    region("header", "Header and wifi calibration", 0, 0x200, RegionKind::Rom),
+    region("code", "Code and data", 0x200, 0x3_FA00 - 0x200, RegionKind::Rom),
+    region("settings", "Access points and user settings", 0x3_FA00, 0x600, RegionKind::Rom),
+];
 
 /// Every space, the two buses first.
 pub const SPACES: &[Space] = &[
@@ -200,6 +205,25 @@ pub const SPACES: &[Space] = &[
         regions: &BIOS7,
     },
     Space {
+        id: "firmware",
+        name: "Firmware flash (SPI)",
+        kind: Kind::Memory,
+        size: FIRMWARE_SIZE as u64,
+        writable: false,
+        cpus: ARM7_ONLY,
+        regions: &FIRMWARE,
+    },
+    Space {
+        id: CART_SAVE,
+        name: "Cartridge save chip",
+        kind: Kind::Memory,
+        // The real size is the chip's; see `size`.
+        size: 0,
+        writable: true,
+        cpus: &[],
+        regions: &[],
+    },
+    Space {
         id: CART_ROM,
         name: "Cartridge ROM",
         kind: Kind::Memory,
@@ -213,6 +237,8 @@ pub const SPACES: &[Space] = &[
 
 /// The cartridge's space id.
 pub const CART_ROM: &str = "cart-rom";
+/// The save chip's space id.
+pub const CART_SAVE: &str = "cart-save";
 
 const fn memory(
     id: &'static str,
@@ -230,10 +256,15 @@ pub fn find(id: &str) -> Option<&'static Space> {
     SPACES.iter().find(|space| space.id == id)
 }
 
-/// The size of space `space` now (the cartridge's is its image's).
+/// The size of space `space` now (the cartridge's and its save chip's are
+/// theirs).
 #[must_use]
 pub fn size(nds: &Nds, space: &Space) -> u64 {
-    if space.id == CART_ROM { nds.hw.slot.rom().len() as u64 } else { space.size }
+    match space.id {
+        CART_ROM => nds.hw.slot.rom().len() as u64,
+        CART_SAVE => nds.hw.slot.backup.data().len() as u64,
+        _ => space.size,
+    }
 }
 
 /// I/O registers whose reads pop a FIFO (the IPC receive FIFO, the
@@ -312,6 +343,11 @@ pub fn write(nds: &mut Nds, space: &Space, address: u64, data: &[u8]) -> usize {
                 "vram" => nds.hw.vram.data_mut()[at..at + length].copy_from_slice(data),
                 "palette" => nds.hw.palette[at..at + length].copy_from_slice(data),
                 "oam" => nds.hw.oam[at..at + length].copy_from_slice(data),
+                CART_SAVE => {
+                    let backup = &mut nds.hw.slot.backup;
+                    backup.data_mut()[at..at + length].copy_from_slice(data);
+                    backup.dirty = true;
+                }
                 _ => return 0,
             }
         }
@@ -333,6 +369,8 @@ fn memory_of<'a>(nds: &'a Nds, id: &str) -> Option<&'a [u8]> {
         "oam" => &hw.oam,
         "bios9" => &hw.bios9,
         "bios7" => &hw.bios7,
+        "firmware" => hw.spi.firmware.data(),
+        CART_SAVE => hw.slot.backup.data(),
         CART_ROM => hw.slot.rom(),
         _ => return None,
     })
