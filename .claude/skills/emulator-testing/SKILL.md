@@ -33,6 +33,7 @@ Write the word in the test with the assembly as a trailing comment:
 | `data_processing.rs` | ALU ops, shifter operands and carry-out, flags, PC as operand/destination |
 | `branch.rs` | B/BL/BX/BLX, conditions |
 | `multiply.rs` | MUL/MLA, long multiplies, DSP multiplies, QADD family, CLZ |
+| `thumb.rs` | every Thumb format, BL/BLX pairs, IRQs in Thumb state |
 | `load_store.rs` | LDR/STR/LDRB/LDRH/LDRSB/LDRSH, LDRD/STRD, SWP, LDM/STM, writeback, misaligned access |
 
 Each integration test file starts with `mod common;` and `use common::*;`.
@@ -45,6 +46,9 @@ Each integration test file starts with `mod common;` and `use common::*;`.
   puts the core in System mode, ARM state, at the first word.
 - `run_with(model, &program, steps, |cpu, bus| ..)` — `setup`, preset state,
   then `steps` instructions.
+- `run_thumb(model, &halfwords, steps, |cpu, bus| ..)` and `thumb(op, &regs)` —
+  the same in Thumb state. 32-bit Thumb encodings (BL, BLX) are two
+  halfwords: llvm-mc's `[0x01,0xf0,0x00,0xf8]` is `&[0xf001, 0xf800]`.
 - `exec(op, &[(reg, value)])` — one ARM9 instruction with preset registers;
   `exec_on(model, ..)` for either core.
 - `DATA_BASE` (`0x8000`) — free memory for load/store tests.

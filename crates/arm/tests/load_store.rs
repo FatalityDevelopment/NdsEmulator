@@ -205,8 +205,11 @@ fn ldm_with_pc_and_s_bit_returns_from_an_exception() {
 }
 
 #[test]
-fn empty_register_list_transfers_pc_and_moves_by_0x40() {
+fn empty_register_list_moves_the_base_by_0x40() {
     // ldmia r0!, {} — not encodable by llvm-mc, so 0xe8b0_0000 by hand.
+    // The ARM7 loads PC; the ARM9 transfers nothing.
     let (cpu, _) = with_data(Model::Arm7, 0xe8b0_0000, &[(0, DATA_BASE)], &[0x2000]);
     assert_eq!((cpu.pc(), cpu.reg(0)), (0x2000, DATA_BASE + 0x40));
+    let (cpu, _) = with_data(Model::Arm9, 0xe8b0_0000, &[(0, DATA_BASE)], &[0x2000]);
+    assert_eq!((cpu.pc(), cpu.reg(0)), (PROGRAM_BASE + 4, DATA_BASE + 0x40));
 }
