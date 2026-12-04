@@ -9,12 +9,13 @@ description: How to add, fix or review ARM and Thumb instructions in crates/arm 
 
 | File | Contents |
 |---|---|
-| `crates/arm/src/cpu.rs` | `Arm` state, `Model`, mode banking, `step`, `raise` (exception entry), `branch`/`branch_exchange`/`write_result` |
+| `crates/arm/src/cpu.rs` | `Arm` state, `Model`, mode banking, `run` (batches of instructions) and `step`, `raise` (exception entry), `branch`/`branch_exchange`/`write_result` |
 | `crates/arm/src/psr.rs` | `Psr` flags, `Mode`, the condition table |
 | `crates/arm/src/bus.rs` | the `Bus` trait (aligned accesses only, `tcm_changed` hook) |
 | `crates/arm/src/cp15.rs` | CP15 registers, TCM regions, the effects of a write |
 | `crates/arm/src/disasm/` | ARM and Thumb disassembly; its decode mirrors the interpreter's per model |
-| `crates/arm/src/arm/mod.rs` | ARM-state decode: groups by bits 27–25, the miscellaneous encodings, coprocessors, unconditional (cond = 0xF) space |
+| `crates/arm/src/table.rs` | the decode tables: 4096 ARM entries (bits 27–20, 7–4) and 1024 Thumb entries (bits 15–6), each running `decode_arm`/`decode_thumb` with its class's bits constant, so the compiler specializes the handler |
+| `crates/arm/src/arm/mod.rs` | ARM-state decode (`decode_arm`): groups by bits 27–25, the miscellaneous encodings, coprocessors, unconditional (cond = 0xF) space |
 | `arm/alu.rs` | barrel shifter, data processing, MRS/MSR |
 | `arm/multiply.rs` | MUL/MLA, long multiplies, DSP multiplies, QADD family, CLZ |
 | `arm/transfer.rs` | LDR/STR(B), halfword/signed, LDRD/STRD, SWP, LDM/STM |
@@ -65,7 +66,12 @@ description: How to add, fix or review ARM and Thumb instructions in crates/arm 
 1. Find its encoding class in `arm/mod.rs` (or `thumb.rs`). A Thumb
    instruction that is exactly an ARM one should translate to that ARM
    encoding rather than get its own handler. Keep the
-   fixed-bit checks ordered from most to least specific.
+   fixed-bit checks ordered from most to least specific. Decode only on
+   the table's index bits (ARM 27–20 and 7–4, Thumb 15–6) plus the
+   condition; then check `fixed_mask`/`thumb_mask` in `table.rs`: a class
+   whose entry fixes bits must not depend on bits outside the mask for
+   its decode. Hot handlers are `#[inline(always)]` so they specialize;
+   rare ones stay out of line.
 2. Semantics: ARM ARM pseudocode → GBATEK "ARM Opcodes …" / "THUMB Opcodes …"
    → PX86-NintendoDS (`../PX86-NintendoDS/Px86.NintendoDS.Common/Cpu/`) for
    DS-specific quirks. Note any deliberate divergence in a doc comment.
