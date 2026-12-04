@@ -73,6 +73,11 @@ fn cartridge_reads_through_dma() {
     hw.write9::<4>(0x0400_01A8, 0x9000_00B7); // B7 00 00 90: read from 0x9000
     hw.write9::<4>(0x0400_01AC, 0);
     hw.write9::<4>(0x0400_01A4, 0xA100_0000); // start, 0x200 bytes
+    hw.write9::<4>(0x0200_0004, 0xDEAD_BEEF);
+    hw.advance(10 * 12);
+    assert_eq!(hw.read9::<4>(0x0200_0004), 0xDEAD_BEEF, "one word in: the card takes its time");
+    assert_eq!(hw.read9::<4>(0x0400_01A4) >> 31, 1, "still busy");
+    hw.advance(10 * 4 * 128);
     assert_eq!(hw.read9::<4>(0x0200_0000), 0x0000_0000);
     assert_eq!(hw.read9::<4>(0x0200_0004), 0x0101_0101);
     assert_eq!(hw.read9::<4>(0x0200_01FC), 0x7F7F_7F7F);
