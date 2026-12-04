@@ -3,8 +3,8 @@
 //!
 //! | Address | Register |
 //! |---|---|
-//! | `0x0400_01A0` | AUXSPICNT: bit 13 SPI mode (backup chip), bit 14 transfer-done IRQ enable, bit 15 slot enable |
-//! | `0x0400_01A2` | AUXSPIDATA: the backup chip (not emulated yet: reads 0xFF) |
+//! | `0x0400_01A0` | AUXSPICNT: bits 0–1 baud rate, 6 hold the chip select, 7 busy, 13 SPI mode (the backup chip, see [`Backup`]), 14 transfer-done IRQ enable, 15 slot enable |
+//! | `0x0400_01A2` | AUXSPIDATA: exchanges a byte with the backup chip (with bits 13 and 15 set); without the hold bit the chip is deselected after it |
 //! | `0x0400_01A4` | ROMCTRL: bits 24–26 block size (0 none, 1–6 0x100 << n, 7 four bytes), bit 23 data word ready, bit 31 busy/start |
 //! | `0x0400_01A8` | The 8-byte command, first byte first |
 //! | `0x0410_0010` | Data out, 32 bits per read |
@@ -16,12 +16,18 @@
 //!
 //! Reference: GBATEK "DS Cartridge Protocol", "DS Cartridge I/O Ports".
 
+use crate::backup::Backup;
+
 /// The slot and the inserted card.
 #[derive(Clone, Debug, Default)]
 pub struct Slot {
     rom: Vec<u8>,
+    /// The card's save chip.
+    pub backup: Backup,
     /// AUXSPICNT.
     pub spi_control: u16,
+    /// AUXSPIDATA: the byte last received.
+    pub spi_data: u8,
     /// ROMCTRL.
     pub rom_control: u32,
     /// The command bytes.
@@ -67,6 +73,27 @@ impl Slot {
         }
         let mib = (self.rom.len().div_ceil(1 << 20)).max(1) as u32;
         0xC2 | (mib - 1).min(0xFF) << 8
+    }
+
+    /// Writes AUXSPICNT. Leaving SPI mode deselects the chip.
+    pub fn set_spi_control(&mut self, value: u16) {
+        let control = value & 0xE043;
+        if self.spi_control & 0x2000 != 0 && control & 0x2000 == 0 {
+            self.backup.deselect();
+        }
+        self.spi_control = control;
+    }
+
+    /// Writes AUXSPIDATA at time `now`: exchanges a byte with the save
+    /// chip when the slot is in SPI mode.
+    pub fn spi_transfer(&mut self, value: u8, now: u64) {
+        if self.spi_control & 0xA000 != 0xA000 {
+            return;
+        }
+        self.spi_data = self.backup.transfer(value, now);
+        if self.spi_control & 0x40 == 0 {
+            self.backup.deselect();
+        }
     }
 
     /// Writes ROMCTRL; a set bit 31 starts the command.

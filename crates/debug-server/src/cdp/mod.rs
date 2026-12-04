@@ -1,15 +1,16 @@
 //! The Console Debug Protocol services over the debugger engine.
 //!
 //! Served: Target, Session, Execution, Breakpoints, Memory, Registers,
-//! Code, Threads (call stacks), Search, Snapshots, Media and Input.
-//! Methods for features the DS does not have yet (the assembler, audio,
-//! the touch screen) answer UNIMPLEMENTED, and Describe's capabilities
-//! leave them out so clients grey them out.
+//! Code, Threads (call stacks), Search, Snapshots, Media, Input and
+//! Storage (the save chip). Methods for features the DS does not have yet
+//! (the assembler, audio) answer UNIMPLEMENTED, and Describe's
+//! capabilities leave them out so clients grey them out.
 
 mod debug;
 pub(crate) mod describe;
 mod media;
 mod search;
+mod storage;
 mod threads;
 
 use std::{path::PathBuf, sync::Arc, sync::atomic::Ordering};
@@ -36,6 +37,7 @@ use crate::{
         search_server::SearchServer,
         session_server::{Session, SessionServer},
         snapshots_server::SnapshotsServer,
+        storage_server::StorageServer,
         target_server::{Target, TargetServer},
         threads_server::ThreadsServer,
     },
@@ -45,7 +47,7 @@ use crate::{
 const VERSION: &str = "1.0";
 
 /// The services served, for `Hello`.
-const SERVICES: [&str; 12] = [
+const SERVICES: [&str; 13] = [
     "consoledbg.v1.Target",
     "consoledbg.v1.Session",
     "consoledbg.v1.Execution",
@@ -58,11 +60,12 @@ const SERVICES: [&str; 12] = [
     "consoledbg.v1.Snapshots",
     "consoledbg.v1.Media",
     "consoledbg.v1.Input",
+    "consoledbg.v1.Storage",
 ];
 
 /// Optional features implemented (see the protocol's capabilities.md).
 /// Every one holds for both CPUs.
-pub(crate) const CAPABILITIES: [&str; 17] = [
+pub(crate) const CAPABILITIES: [&str; 18] = [
     "breakpoints.exec",
     "breakpoints.memory",
     "breakpoints.condition",
@@ -80,6 +83,7 @@ pub(crate) const CAPABILITIES: [&str; 17] = [
     "snapshots.history",
     "input.inject",
     "media.frames.png",
+    "storage.create",
 ];
 
 /// The CDP services.
@@ -115,7 +119,8 @@ impl Cdp {
             .add_service(limited!(SearchServer, self.clone()))
             .add_service(limited!(SnapshotsServer, self.clone()))
             .add_service(limited!(MediaServer, self.clone()))
-            .add_service(limited!(InputServer, self));
+            .add_service(limited!(InputServer, self.clone()))
+            .add_service(limited!(StorageServer, self));
         routes.routes()
     }
 }

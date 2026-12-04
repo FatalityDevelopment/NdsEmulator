@@ -37,7 +37,7 @@ pack lists it as an emulator.
   - Memory spaces: `arm9` and `arm7` (each CPU's bus), `main-ram`,
     `shared-wram`, `arm7-wram`, `itcm`, `dtcm`, `vram` (banks A–I),
     `palette`, `oam`, `bios9`, `bios7`, `firmware` (the SPI flash, read
-    only), `cart-rom`. Reads can peek (the
+    only), `cart-rom`, `cart-save` (the save chip, writable). Reads can peek (the
     FIFO registers that pop are skipped).
   - Registers by name, CPSR/SPSR with their fields, the ARM9's CP15.
   - Disassembly with control flow and branch targets.
@@ -61,7 +61,11 @@ pack lists it as an emulator.
   It serves Target, Session, Execution, Breakpoints, Memory, Registers,
   Code, Threads (call stacks), Search, Snapshots, Media (screenshots and
   frame streams of both screens, RGBA8 or PNG) and Input (the buttons, and
-  the bottom screen's `touch` pointer). Requests become jobs that the emulation
+  the bottom screen's `touch` pointer) and Storage (the save chip as the
+  slot `cart-save`: its formats are the chip types, stored as `.sav`
+  files; Create, Insert while paused, Flush; the chip cannot be ejected).
+  Saves are `<game>.sav` beside the game, written every second when they
+  change. Requests become jobs that the emulation
   thread runs between slices; the console has one owner and no locks.
 - **`nds run game.nds --debug-server <port | address:port> [--port-file f]`**:
   the game runs in real time under the server until stopped; a bare port
@@ -90,7 +94,8 @@ Capabilities claimed in `Describe`: `breakpoints.exec`,
 `execution.step-over`, `execution.step-out`, `execution.run-to`,
 `execution.frame-advance`, `execution.reset`, `memory.peek`,
 `code.disassemble`, `call-stack`, `search`, `snapshots`,
-`snapshots.history`, `input.inject`, `media.frames.png`. Methods for what
+`snapshots.history`, `input.inject`, `media.frames.png`, `storage.create`.
+Methods for what
 is missing answer UNIMPLEMENTED.
 
 ## In Code Designer Studio
@@ -103,7 +108,5 @@ on the DS as they do on the PS2.
 ## Next
 
 1. Cheats (codes applied every frame).
-2. `Storage` for the cartridge's save memory once backup memory is
-   emulated.
-3. The assembler (`Code.Assemble`); MCP over HTTP on the debug server's
+2. The assembler (`Code.Assemble`); MCP over HTTP on the debug server's
    port, as Ps2Emulator serves it.

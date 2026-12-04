@@ -29,7 +29,7 @@ GBATEK, with PX86-NintendoDS (our C# DS emulator) as the closest reference.
 |---|---|---|
 | `arm` ✱ | `nds-arm` | `Arm`: the interpreter for both cores (`Model::Arm9` / `Model::Arm7`), the `Bus` trait, ARM and Thumb state, CP15, modes and banked registers, exceptions, halting, the disassembler; later an assembler |
 | `cart` ✱ | `nds-cart` | `.nds` header, CRC16, NitroFS; later the card protocol, KEY1, backup memory and save-type detection |
-| `system` | `nds-system` | `Nds`: both buses (ARM9 and ARM7 memory maps, I/O dispatch), the scheduler, IRQ, timers, DMA, IPC, maths, keypad, LCD timing, WRAM banking, the cartridge slot, the SPI bus (firmware flash, touch screen, power manager), the RTC, direct boot, the HLE BIOS |
+| `system` | `nds-system` | `Nds`: both buses (ARM9 and ARM7 memory maps, I/O dispatch), the scheduler, IRQ, timers, DMA, IPC, maths, keypad, LCD timing, WRAM banking, the cartridge slot and its save chip, the SPI bus (firmware flash, touch screen, power manager), the RTC, direct boot, the HLE BIOS |
 | `video` ✱ | `nds-video` | VRAM banking, the 2D engines, display capture, the 3D geometry engine and rasterizer |
 | `spu` | `nds-spu` | Sound channels, capture, mixing |
 | `wifi` | `nds-wifi` | The wireless MAC/BB/RF registers, local and online play |

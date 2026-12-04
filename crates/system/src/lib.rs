@@ -1,6 +1,6 @@
 //! The Nintendo DS console: memory maps of both CPUs, the scheduler, the
 //! I/O devices (IRQ, timers, DMA, IPC, maths, keypad, LCD timing, VRAM
-//! banking, the cartridge slot, the SPI bus with the firmware, touch
+//! banking, the cartridge slot and its save chip, the SPI bus with the firmware, touch
 //! screen and power manager, the real-time clock), direct boot and the
 //! HLE BIOS.
 //!
@@ -10,6 +10,7 @@
 //!
 //! Reference: GBATEK "DS Memory Maps", "DS I/O Maps".
 
+pub mod backup;
 mod bios;
 mod boot;
 mod bus;

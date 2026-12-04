@@ -3,6 +3,8 @@
 
 use std::net::SocketAddr;
 
+use nds_system::backup::SaveType;
+
 /// What `nds` was asked to do.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Command {
@@ -43,6 +45,8 @@ pub(crate) enum Command {
         firmware: Option<String>,
         /// Start the clock at this Unix time instead of the host's.
         time: Option<i64>,
+        /// The save chip's type, instead of the save's size or detection.
+        save_type: Option<SaveType>,
     },
     /// Serve the MCP debugger tools over stdio for a running debug server.
     Mcp {
@@ -71,14 +75,20 @@ usage:
                                   entry point (default 32 instructions)
   nds run <game.nds> [--frames N] [--screenshot out.png]
           [--debug-server <port | address:port> [--port-file <path>]]
-          [--firmware <firmware.bin>] [--time <unix time>]
+          [--firmware <firmware.bin>] [--time <unix time>] [--save-type <type>]
                                   direct-boot the game and run N frames headless
                                   (default 60), print both CPUs' state and save
                                   both screens as a 256x384 PNG.
                                   --firmware uses your console's firmware dump
                                   (user settings, touch calibration) instead of
                                   the generated one; the clock starts at the
-                                  host's time (UTC) or at --time.
+                                  host's time (UTC) or at --time. The game's
+                                  save is <game>.sav beside it, written when
+                                  it changes; its chip comes from the file's
+                                  size or the game's first command, or
+                                  --save-type (none, eeprom-512, eeprom-8k,
+                                  eeprom-64k, eeprom-128k, fram-32k,
+                                  flash-256k, flash-512k, flash-1m, flash-8m)
                                   --debug-server serves the Console Debug
                                   Protocol (gRPC) for Code Designer Studio and
                                   other debuggers; a bare port listens on
@@ -140,6 +150,7 @@ pub(crate) fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, S
             let mut port_file = None;
             let mut firmware = None;
             let mut time = None;
+            let mut save_type = None;
             while let Some(arg) = args.next() {
                 match arg.as_str() {
                     "--screenshot" => {
@@ -161,6 +172,13 @@ pub(crate) fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, S
                     "--firmware" => {
                         firmware = Some(args.next().ok_or("--firmware needs a file name")?);
                     }
+                    "--save-type" => {
+                        let value = args.next().ok_or("--save-type needs a type")?;
+                        let names: Vec<&str> = SaveType::ALL.iter().map(|t| t.name()).collect();
+                        save_type = Some(SaveType::from_name(&value).ok_or_else(|| {
+                            format!("unknown save type {value} ({})", names.join(", "))
+                        })?);
+                    }
                     "--time" => {
                         let value = args.next().ok_or("--time needs a Unix time")?;
                         time = Some(value.parse().map_err(|_| format!("bad Unix time {value}"))?);
@@ -174,7 +192,16 @@ pub(crate) fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, S
             if port_file.is_some() && debug_server.is_none() {
                 return Err("--port-file works with --debug-server".into());
             }
-            Ok(Command::Run { rom, frames, screenshot, debug_server, port_file, firmware, time })
+            Ok(Command::Run {
+                rom,
+                frames,
+                screenshot,
+                debug_server,
+                port_file,
+                firmware,
+                time,
+                save_type,
+            })
         }
         "mcp" => {
             let (mut attach, mut readonly) = (None, false);
@@ -251,6 +278,7 @@ mod tests {
                 port_file: None,
                 firmware: None,
                 time: None,
+                save_type: None,
             })
         );
         assert_eq!(
@@ -263,6 +291,7 @@ mod tests {
                 port_file: None,
                 firmware: None,
                 time: None,
+                save_type: None,
             })
         );
         assert!(parse_str("run game.nds --screenshot").is_err());
@@ -292,6 +321,12 @@ mod tests {
         };
         assert_eq!((firmware.as_deref(), time), (Some("fw.bin"), Some(1_796_391_930)));
         assert!(parse_str("run game.nds --time soon").is_err());
+        let Ok(Command::Run { save_type, .. }) = parse_str("run game.nds --save-type flash-1m")
+        else {
+            panic!()
+        };
+        assert_eq!(save_type, Some(nds_system::backup::SaveType::Flash1M));
+        assert!(parse_str("run game.nds --save-type sram").is_err());
         assert!(parse_str("run game.nds --debug-server nowhere").is_err());
     }
 

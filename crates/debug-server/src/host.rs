@@ -37,8 +37,12 @@ pub struct Game {
 pub struct Machine {
     /// The console.
     pub nds: Nds,
-    /// What each boot makes the console with (firmware, clock).
+    /// What each boot makes the console with (firmware, clock, save).
     pub config: Config,
+    /// Whether games keep their saves in `.sav` files beside them.
+    pub save_files: bool,
+    /// Where the save chip is written.
+    pub save_path: Option<PathBuf>,
     /// The debugger clients control.
     pub debugger: Debugger,
     /// The running game, if any.
@@ -64,6 +68,8 @@ impl Machine {
         Self {
             nds: Nds::new(),
             config: Config::default(),
+            save_files: false,
+            save_path: None,
             debugger: Debugger::new(),
             game: None,
             input: HeldInput::default(),
@@ -73,12 +79,35 @@ impl Machine {
     }
 
     /// Direct-boots `rom` (loaded from `path`) on a fresh console.
-    /// Breakpoints stay.
+    /// Breakpoints stay. With [`Machine::save_files`], the game's save is
+    /// `path` with the extension `.sav`, read if it exists.
     pub fn boot(&mut self, rom: Rom, path: PathBuf) {
+        if self.save_files {
+            let save_path = path.with_extension("sav");
+            self.config.save = std::fs::read(&save_path).ok();
+            self.save_path = Some(save_path);
+        }
+        self.start(rom, path);
+    }
+
+    fn start(&mut self, rom: Rom, path: PathBuf) {
         self.nds = Nds::with_config(&self.config);
         self.nds.direct_boot(&rom);
         self.game = Some(Game { rom, path });
         self.debugger.console_reset(&self.nds);
+    }
+
+    /// Writes the save chip to [`Machine::save_path`] if it changed since
+    /// it was last written. Returns whether it wrote.
+    pub fn flush_save(&mut self) -> std::io::Result<bool> {
+        let backup = &mut self.nds.hw.slot.backup;
+        let Some(path) = &self.save_path else { return Ok(false) };
+        if !backup.dirty {
+            return Ok(false);
+        }
+        std::fs::write(path, backup.data())?;
+        backup.dirty = false;
+        Ok(true)
     }
 
     /// Reads and boots the game at `path`.
@@ -90,9 +119,14 @@ impl Machine {
     }
 
     /// Powers the console off and on again: the game restarts.
+    /// The save chip is the cartridge's: it keeps its contents.
     pub fn reset(&mut self) {
         match self.game.take() {
-            Some(game) => self.boot(game.rom, game.path),
+            Some(game) => {
+                let backup = std::mem::take(&mut self.nds.hw.slot.backup);
+                self.start(game.rom, game.path);
+                self.nds.hw.slot.backup = backup;
+            }
             None => self.unload(),
         }
     }

@@ -630,7 +630,7 @@ impl Hardware {
             0x0400_0138 if !arm9 => self.rtc.read().into(),
             0x0400_0180 => self.ipc.sync(cpu).into(),
             0x0400_0184 => self.ipc.control(cpu).into(),
-            0x0400_01A0 => u32::from(self.slot.spi_control) | 0xFF << 16,
+            0x0400_01A0 => u32::from(self.slot.spi_control) | u32::from(self.slot.spi_data) << 16,
             0x0400_01A4 => self.slot.rom_control,
             0x0400_01A8 => {
                 u32::from_le_bytes(self.slot.command[0..4].try_into().unwrap_or_default())
@@ -783,7 +783,10 @@ impl Hardware {
             }
             0x0400_01A0 => {
                 if low {
-                    self.slot.spi_control = merge16(self.slot.spi_control, value, mask);
+                    self.slot.set_spi_control(merge16(self.slot.spi_control, value, mask));
+                }
+                if mask & 0x00FF_0000 != 0 {
+                    self.slot.spi_transfer((value >> 16) as u8, self.scheduler.now());
                 }
             }
             0x0400_01A4 => {
