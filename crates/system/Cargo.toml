@@ -12,6 +12,7 @@ nds-arm = { path = "../arm" }
 nds-cart = { path = "../cart" }
 nds-spu = { path = "../spu" }
 nds-video = { path = "../video" }
+nds-wifi = { path = "../wifi" }
 
 [lints]
 workspace = true

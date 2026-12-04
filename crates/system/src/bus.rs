@@ -33,6 +33,7 @@
 use nds_arm::{Bus, Cp15};
 use nds_spu::Spu;
 use nds_video::{Engine, Gpu3d, Memory, RENDER_LINE, vram::Vram};
+use nds_wifi::Wifi;
 
 use crate::{
     cart::Slot,
@@ -44,7 +45,7 @@ use crate::{
     math::Maths,
     memory::{self, read16, read32, write16, write32},
     rtc::Rtc,
-    scheduler::{Event, Scheduler},
+    scheduler::{ARM9_CLOCK, Event, Scheduler},
     spi::Spi,
     timers::Timers,
 };
@@ -144,6 +145,8 @@ pub struct Hardware {
     pub gpu3d: Gpu3d,
     /// The sound processor (ARM7 `0x0400_0400`–`0x0400_051F`).
     pub spu: Spu,
+    /// The wireless hardware (ARM7, `0x0480_0000`).
+    pub wifi: Wifi,
     /// When the sound processor's next sample is due.
     sound_time: u64,
     /// The interrupt controllers.
@@ -219,6 +222,7 @@ impl Hardware {
             engines: [Engine::new(true), Engine::new(false)],
             gpu3d: Gpu3d::new(),
             spu: Spu::new(),
+            wifi: Wifi::new(),
             sound_time: SOUND_CYCLES,
             irq: [Irq::default(), Irq::default()],
             scheduler: Scheduler::new(),
@@ -703,6 +707,7 @@ impl Hardware {
                 2 => self.vram.cpu_read16(addr, true).into(),
                 _ => self.vram.cpu_read32(addr, true),
             },
+            0x09 => self.wifi_read::<N>(addr),
             0x10..=0x13 => lanes::<N>(0),
             _ => 0,
         }
@@ -736,7 +741,43 @@ impl Hardware {
                 2 => self.vram.cpu_write16(addr, true, value as u16),
                 _ => self.vram.cpu_write32(addr, true, value),
             },
+            0x09 => self.wifi_write::<N>(addr, value),
             _ => {}
+        }
+    }
+
+    // ── Wifi ────────────────────────────────────────────────────────────
+
+    /// Emulated time in microseconds, the wifi counter's clock.
+    fn now_us(&self) -> u64 {
+        (u128::from(self.scheduler.now()) * 1_000_000 / u128::from(ARM9_CLOCK)) as u64
+    }
+
+    /// An ARM7 read of `N` bytes from the wireless hardware.
+    fn wifi_read<const N: usize>(&mut self, addr: u32) -> u32 {
+        let now = self.now_us();
+        let low = u32::from(self.wifi.read16(addr, now));
+        match N {
+            1 => (low >> ((addr & 1) * 8)) & 0xFF,
+            2 => low,
+            _ => low | u32::from(self.wifi.read16(addr + 2, now)) << 16,
+        }
+    }
+
+    /// An ARM7 write of `N` bytes to the wireless hardware (byte writes
+    /// are ignored, as on hardware).
+    fn wifi_write<const N: usize>(&mut self, addr: u32, value: u32) {
+        let now = self.now_us();
+        match N {
+            1 => return,
+            2 => self.wifi.write16(addr, value as u16, now),
+            _ => {
+                self.wifi.write16(addr, value as u16, now);
+                self.wifi.write16(addr + 2, (value >> 16) as u16, now);
+            }
+        }
+        if self.wifi.irq() {
+            self.irq[ARM7].request(1 << 24);
         }
     }
 

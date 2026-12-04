@@ -14,7 +14,9 @@ for the full plan; ✱ = exists today):
 - `crates/video` ✱ — `nds-video`: VRAM banking, the two 2D engines and
   the 3D engine (geometry and a software renderer); later display capture.
 - `crates/spu` ✱ — `nds-spu`: the sound processor (16 channels, mixer,
-  capture). `crates/wifi` — the wireless hardware.
+  capture). `crates/wifi` ✱ — `nds-wifi`: the wireless hardware (MAC
+  registers, Wifi RAM, baseband and RF chips, the microsecond counter;
+  later sending and receiving).
 - `crates/debug` ✱ — `nds-debug`: the debugger engine for remote
   debuggers (pause/step/run-to/frame advance, breakpoints, watchpoints,
   conditions, call stacks, memory spaces, registers, disassembly, value
