@@ -1,6 +1,7 @@
 //! `nds`: command-line frontend for the Nintendo DS emulator.
 
 mod args;
+mod bench;
 mod debugging;
 mod wav;
 
@@ -49,6 +50,10 @@ fn main() -> ExitCode {
                 save_type,
             };
             run(&rom, &options)
+        }
+        Command::Bench { frames } => {
+            bench::run(frames);
+            Ok(())
         }
         Command::Mcp { attach, readonly } => debugging::mcp(&attach, readonly),
     };
