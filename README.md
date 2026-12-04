@@ -16,7 +16,8 @@ hardware.
 | Cartridge image | Header (title, codes, binaries, tables), CRC16 checks, NitroFS listing |
 | ARM CPU | Both cores (ARMv5TE ARM9, ARMv4T ARM7): every ARM and Thumb instruction, CP15, modes and banking, exceptions, IRQs, halting |
 | Disassembler | ARM and Thumb, per core, in unified syntax (checked against llvm-mc) |
-| System | Both memory maps, scheduler, IRQ, timers, DMA, IPC, maths, keypad, LCD timing, VRAM banking, cartridge reads, direct boot, HLE BIOS |
+| System | Both memory maps, scheduler, IRQ, timers, DMA, IPC, maths, keypad, LCD timing, cartridge reads, direct boot, HLE BIOS |
+| 2D video | VRAM banking; both engines: every BG mode, sprites, windows, blending, master brightness |
 | Everything else | Planned |
 
 ## Building
@@ -34,8 +35,9 @@ cargo test --workspace
 nds info <game.nds> [--files]    # print the cartridge header (and NitroFS files)
 nds disasm <game.nds> [--arm7] [--thumb] [--count N]
                                  # disassemble a CPU binary from its entry point
-nds run <game.nds> [--frames N]  # direct-boot and run N frames headless, then
-                                 # print both CPUs' registers
+nds run <game.nds> [--frames N] [--screenshot out.png]
+                                 # direct-boot and run N frames headless, print
+                                 # both CPUs' registers, save both screens
 ```
 
 (`cargo run --release -p nds -- <args>` during development.)

@@ -9,9 +9,10 @@ for the full plan; ✱ = exists today):
   later the cartridge protocol, KEY1 and backup memory (EEPROM/FLASH/FRAM).
 - `crates/system` ✱ — `nds-system`: the console (`Nds`): memory maps of
   both CPUs, the scheduler, IRQ, timers, DMA, IPC, maths, keypad, LCD
-  timing, VRAM banking, the cartridge slot, HLE BIOS and direct boot; later
-  SPI (firmware, touch, power) and the RTC.
-- `crates/video` — the two 2D engines and the 3D engine. `crates/spu` —
+  timing, the cartridge slot, HLE BIOS and direct boot; later SPI
+  (firmware, touch, power) and the RTC.
+- `crates/video` ✱ — `nds-video`: VRAM banking and the two 2D engines;
+  later display capture and the 3D engine. `crates/spu` —
   sound. `crates/wifi` — the wireless hardware.
 - `crates/debug` — the debugger engine for remote debuggers;
   `crates/debug-server` — its opt-in gRPC server (`proto/ndsdebug.proto`),
@@ -66,7 +67,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo run --release -p nds -- info game.nds [--files]
 cargo run --release -p nds -- disasm game.nds [--arm7] [--thumb] [--count N]
-cargo run --release -p nds -- run game.nds [--frames N]
+cargo run --release -p nds -- run game.nds [--frames N] [--screenshot out.png]
 scripts/disasm-roundtrip.py arm 9    # disassembler vs llvm-mc (arm|thumb, 7|9)
 tools/testroms/build.sh              # rebuild tests/roms/*.nds (clang, ld.lld, llvm-objcopy, python3)
 ```

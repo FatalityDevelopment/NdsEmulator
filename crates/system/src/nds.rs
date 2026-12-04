@@ -155,6 +155,12 @@ impl Nds {
         }
     }
 
+    /// The top and bottom screens, 256×192 `0xFFRRGGBB` pixels each.
+    #[must_use]
+    pub fn screens(&self) -> [&[u32]; 2] {
+        self.hw.screens()
+    }
+
     // ── Input ───────────────────────────────────────────────────────────
 
     /// Sets the pressed buttons (see [`keys`](crate::keys)).

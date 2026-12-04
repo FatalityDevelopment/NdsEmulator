@@ -23,11 +23,11 @@ mod nds;
 pub mod scheduler;
 mod sound_tables;
 pub mod timers;
-pub mod vram;
 
 pub use boot::{HEADER_ADDRESS, USER_SETTINGS_ADDRESS, user_settings};
 pub use bus::{ARM7, ARM9, Arm7Bus, Arm9Bus, BIOS7_SIZE, BIOS9_SIZE, Hardware, MAIN_RAM_SIZE};
 pub use nds::{Nds, SLICE};
+pub use nds_video::{self as video, vram};
 
 /// Button bits for [`Nds::set_buttons`] (1 = pressed).
 pub mod keys {

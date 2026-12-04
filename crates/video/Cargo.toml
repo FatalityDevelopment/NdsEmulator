@@ -1,0 +1,13 @@
+[package]
+name = "nds-video"
+description = "The Nintendo DS's video hardware for the DS emulator: VRAM banking and the two 2D engines"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

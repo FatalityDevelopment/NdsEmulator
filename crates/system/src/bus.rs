@@ -31,6 +31,7 @@
 //! "DS I/O Maps".
 
 use nds_arm::{Bus, Cp15};
+use nds_video::{Engine, Memory, vram::Vram};
 
 use crate::{
     cart::Slot,
@@ -42,7 +43,6 @@ use crate::{
     memory::{self, read16, read32, write16, write32},
     scheduler::{Event, Scheduler},
     timers::Timers,
-    vram::Vram,
 };
 
 /// Main RAM size.
@@ -133,9 +133,9 @@ pub struct Hardware {
     pub oam: Box<[u8]>,
     /// VRAM.
     pub vram: Vram,
-    /// The 2D engines' registers (`0x0400_0000`–`0x0400_006F` and
-    /// `0x0400_1000`–`0x0400_106F`) as written; the engines read them.
-    pub engine_regs: [[u8; 0x70]; 2],
+    /// The 2D engines, A and B (registers at `0x0400_0000` and
+    /// `0x0400_1000`).
+    pub engines: [Engine; 2],
     /// The sound registers (`0x0400_0400`–`0x0400_051F`), stored until the
     /// SPU exists.
     pub sound_regs: Box<[u8]>,
@@ -198,7 +198,7 @@ impl Hardware {
             palette: memory::zeroed(0x800),
             oam: memory::zeroed(0x800),
             vram: Vram::new(),
-            engine_regs: [[0; 0x70]; 2],
+            engines: [Engine::new(true), Engine::new(false)],
             sound_regs: memory::zeroed(0x120),
             irq: [Irq::default(), Irq::default()],
             scheduler: Scheduler::new(),
@@ -293,6 +293,9 @@ impl Hardware {
         match event {
             Event::HBlank => {
                 self.lcd.hblank = true;
+                if self.lcd.vcount < lcd::VISIBLE_LINES {
+                    self.render_line(usize::from(self.lcd.vcount));
+                }
                 for cpu in [ARM9, ARM7] {
                     if self.lcd.dispstat[cpu] & (1 << 4) != 0 {
                         self.irq[cpu].request(source::HBLANK);
@@ -308,6 +311,7 @@ impl Hardware {
                 self.lcd.vcount = (self.lcd.vcount + 1) % lcd::LINES;
                 if self.lcd.vcount == lcd::VISIBLE_LINES {
                     self.lcd.frames += 1;
+                    self.engines.iter_mut().for_each(Engine::vblank);
                     for cpu in [ARM9, ARM7] {
                         if self.lcd.dispstat[cpu] & (1 << 3) != 0 {
                             self.irq[cpu].request(source::VBLANK);
@@ -332,6 +336,36 @@ impl Hardware {
                 let bits = self.timers[ARM7].overflow(n.into(), time, &mut self.scheduler);
                 self.irq[ARM7].request(bits);
             }
+        }
+    }
+
+    // ── Video ───────────────────────────────────────────────────────────
+
+    /// Draws visible line `line` on both engines. POWCNT1 bit 0 powers the
+    /// LCDs, bits 1 and 9 the engines.
+    fn render_line(&mut self, line: usize) {
+        let lcd_on = self.powcnt1 & 1 != 0;
+        for (i, engine) in self.engines.iter_mut().enumerate() {
+            let powered = lcd_on && self.powcnt1 & [1 << 1, 1 << 9][i] != 0;
+            let half = i * 0x400..(i + 1) * 0x400;
+            let memory = Memory {
+                vram: &self.vram,
+                palette: &self.palette[half.clone()],
+                oam: &self.oam[half],
+            };
+            engine.render_line(line, powered, &memory);
+        }
+    }
+
+    /// The top and bottom screens' pictures (POWCNT1 bit 15 puts engine A
+    /// on top), 256×192 `0xFFRRGGBB` pixels each.
+    #[must_use]
+    pub fn screens(&self) -> [&[u32]; 2] {
+        let [a, b] = &self.engines;
+        if self.powcnt1 & (1 << 15) != 0 {
+            [a.framebuffer(), b.framebuffer()]
+        } else {
+            [b.framebuffer(), a.framebuffer()]
         }
     }
 
@@ -558,12 +592,8 @@ impl Hardware {
         let arm9 = cpu == ARM9;
         match addr {
             0x0400_0004 => u32::from(self.lcd.status(cpu)) | u32::from(self.lcd.vcount) << 16,
-            0x0400_0000..=0x0400_006C if arm9 => {
-                read32(&self.engine_regs[0], (addr & 0x7F) as usize)
-            }
-            0x0400_1000..=0x0400_106C if arm9 => {
-                read32(&self.engine_regs[1], (addr & 0x7F) as usize)
-            }
+            0x0400_0000..=0x0400_006C if arm9 => self.engines[0].read32(addr),
+            0x0400_1000..=0x0400_106C if arm9 => self.engines[1].read32(addr),
             0x0400_00B0..=0x0400_00DC => {
                 let (n, reg) = (((addr - 0x0400_00B0) / 12) as usize, (addr - 0x0400_00B0) % 12);
                 let ch = &self.dma[cpu].channels[n];
@@ -657,12 +687,8 @@ impl Hardware {
                     self.lcd.set_status(cpu, status);
                 }
             }
-            0x0400_0000..=0x0400_006C if arm9 => {
-                Self::store_masked(&mut self.engine_regs[0], (addr & 0x7F) as usize, value, mask);
-            }
-            0x0400_1000..=0x0400_106C if arm9 => {
-                Self::store_masked(&mut self.engine_regs[1], (addr & 0x7F) as usize, value, mask);
-            }
+            0x0400_0000..=0x0400_006C if arm9 => self.engines[0].write32(addr, value, mask),
+            0x0400_1000..=0x0400_106C if arm9 => self.engines[1].write32(addr, value, mask),
             0x0400_00B0..=0x0400_00DC => {
                 let (n, reg) = (((addr - 0x0400_00B0) / 12) as usize, (addr - 0x0400_00B0) % 12);
                 let ch = &mut self.dma[cpu].channels[n];

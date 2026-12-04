@@ -55,3 +55,26 @@ fn systest() {
     assert_eq!(result7(&mut nds, 0), DONE_MAGIC);
     assert_eq!(result7(&mut nds, 1), 0x1234);
 }
+
+/// A pixel of `screen` (0 = top) as `0xRRGGBB`.
+fn pixel(nds: &Nds, screen: usize, x: usize, y: usize) -> u32 {
+    nds.screens()[screen][y * 256 + x] & 0xFF_FFFF
+}
+
+#[test]
+fn gfxtest() {
+    // Engine A (top: POWCNT1 bit 15): a red/green checkerboard of 8×8 tiles
+    // on BG0 and a 16×16 blue sprite at (100, 50). Engine B (bottom): a
+    // direct-colour bitmap whose red rises every 8 pixels.
+    let mut nds = run_to_completion("gfxtest", 10);
+    nds.run_frame(); // a whole frame drawn after the set-up finished
+    assert_eq!(pixel(&nds, 0, 0, 0), 0x00FF00, "tile (0, 0): colour 2");
+    assert_eq!(pixel(&nds, 0, 8, 0), 0xFF0000, "tile (1, 0): colour 1");
+    assert_eq!(pixel(&nds, 0, 8, 8), 0x00FF00);
+    assert_eq!(pixel(&nds, 0, 100, 50), 0x0000FF, "sprite");
+    assert_eq!(pixel(&nds, 0, 115, 65), 0x0000FF, "sprite's last pixel");
+    assert_ne!(pixel(&nds, 0, 116, 65), 0x0000FF);
+    assert_eq!(pixel(&nds, 1, 0, 10), 0x000000);
+    assert_eq!(pixel(&nds, 1, 255, 10), 0xFF0000, "x / 8 = 31: full red");
+    assert_eq!(pixel(&nds, 1, 128, 100), 0x860000, "red 16 → 6-bit 33 → 8-bit 0x86");
+}

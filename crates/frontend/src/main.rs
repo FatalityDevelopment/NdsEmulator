@@ -1,6 +1,7 @@
 //! `nds`: command-line frontend for the Nintendo DS emulator.
 
 mod args;
+mod png;
 
 use std::process::ExitCode;
 
@@ -24,7 +25,7 @@ fn main() -> ExitCode {
         }
         Command::Info { rom, files } => info(&rom, files),
         Command::Disasm { rom, arm7, thumb, count } => disasm(&rom, arm7, thumb, count),
-        Command::Run { rom, frames } => run(&rom, frames),
+        Command::Run { rom, frames, screenshot } => run(&rom, frames, screenshot.as_deref()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -36,8 +37,9 @@ fn main() -> ExitCode {
 }
 
 /// `nds run`: direct-boots the game, runs `frames` frames and prints
-/// where both CPUs are and how fast the emulation went.
-fn run(path: &str, frames: u64) -> Result<(), String> {
+/// where both CPUs are and how fast the emulation went; optionally saves
+/// both screens as a PNG.
+fn run(path: &str, frames: u64, screenshot: Option<&str>) -> Result<(), String> {
     let data = std::fs::read(path).map_err(|e| format!("reading {path}: {e}"))?;
     let rom = Rom::new(data).map_err(|e| format!("{path}: {e}"))?;
     let mut nds = Nds::new();
@@ -60,6 +62,13 @@ fn run(path: &str, frames: u64) -> Result<(), String> {
                 (row * 4..row * 4 + 4).map(|i| format!("r{i:<2} {:08X}", cpu.reg(i))).collect();
             println!("      {}", regs.join("  "));
         }
+    }
+    if let Some(out) = screenshot {
+        let [top, bottom] = nds.screens();
+        let pixels: Vec<u32> = top.iter().chain(bottom).copied().collect();
+        std::fs::write(out, png::encode(256, 384, &pixels))
+            .map_err(|e| format!("writing {out}: {e}"))?;
+        println!("Saved {out}");
     }
     Ok(())
 }
