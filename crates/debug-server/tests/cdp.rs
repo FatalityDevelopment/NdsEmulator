@@ -156,6 +156,19 @@ async fn a_client_drives_the_console() {
         .into_inner();
     let addresses: Vec<_> = listing.instructions.iter().map(|i| i.address).collect();
     assert_eq!(addresses, [0xFFFF_0014, 0xFFFF_0018, 0xFFFF_001C]);
+    assert!(listing.instructions.iter().all(|i| i.hint.is_empty()), "hints only when asked");
+    let hinted = code
+        .disassemble(cdp::DisassembleRequest {
+            cpu: "arm9".into(),
+            count: 2,
+            before: 1,
+            hints: cdp::HintLevel::Full.into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(hinted.instructions.len(), 3);
 
     // Step into the IRQ code.
     breakpoints.remove(cdp::RemoveBreakpointRequest { id: set.id }).await.unwrap();

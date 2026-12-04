@@ -3,6 +3,7 @@
 use nds_debug::{
     Action, Breakpoint, Cpu, Kind,
     disasm::{self, Flow, Instruction},
+    hints::{self, HintLevel, Seed},
     registers,
     space::{self, Kind as SpaceKind},
 };
@@ -357,7 +358,7 @@ impl Registers for Cdp {
 
 // ── Code ────────────────────────────────────────────────────────────────
 
-fn instruction_to_wire(i: &Instruction) -> cdp::Instruction {
+fn instruction_to_wire(i: &Instruction, hint: String) -> cdp::Instruction {
     cdp::Instruction {
         address: u64::from(i.address),
         bytes: i.bytes.clone(),
@@ -376,7 +377,7 @@ fn instruction_to_wire(i: &Instruction) -> cdp::Instruction {
         }
         .into(),
         in_delay_slot: false,
-        hint: String::new(),
+        hint,
     }
 }
 
@@ -446,12 +447,19 @@ impl Code for Cdp {
         let data = request.data;
         let (count, before) =
             (request.count.clamp(1, MAX_INSTRUCTIONS), request.before.min(MAX_INSTRUCTIONS));
-        let instructions = self
+        let level = match cdp::HintLevel::try_from(request.hints) {
+            Ok(cdp::HintLevel::Full) => HintLevel::Full,
+            Ok(cdp::HintLevel::Addresses) => HintLevel::Addresses,
+            _ => HintLevel::None,
+        };
+        let (instructions, hints) = self
             .host
             .call(move |m| {
                 let thumb = thumb.unwrap_or_else(|| cpu.arm(&m.nds).cpsr().thumb());
                 if !data.is_empty() {
-                    return disassemble_bytes(cpu, address, thumb, &data);
+                    let out = disassemble_bytes(cpu, address, thumb, &data);
+                    let none = vec![String::new(); out.len()];
+                    return (out, none);
                 }
                 let size = if thumb { 2 } else { 4 };
                 let mut at = (address & !(size - 1)).wrapping_sub(before * size);
@@ -461,11 +469,18 @@ impl Code for Cdp {
                     at = at.wrapping_add(instruction.size());
                     out.push(instruction);
                 }
-                out
+                // A paused CPU's registers seed the rows from its PC on.
+                let seed = m.debugger.paused().map(|_| Seed::of(&m.nds, cpu));
+                let hints = hints::hints(&mut m.nds, cpu, &out, thumb, seed, level);
+                (out, hints)
             })
             .await?;
         Ok(Response::new(cdp::DisassembleReply {
-            instructions: instructions.iter().map(instruction_to_wire).collect(),
+            instructions: instructions
+                .iter()
+                .zip(hints)
+                .map(|(i, hint)| instruction_to_wire(i, hint))
+                .collect(),
         }))
     }
 

@@ -11,6 +11,7 @@
 //!   CPUs' buses, RAMs, VRAM, palettes, OAM, BIOS, the cartridge).
 //! - [`registers`]: each CPU's registers by name.
 //! - [`disasm`]: disassembly with control flow and branch targets.
+//! - [`hints`]: analysis hints for a disassembly's comment column.
 //! - [`stack`]: call stacks, from the functions' prologues.
 //! - [`search`]: value scans, pointer chains and memory snapshots.
 //! - [`png`]: a small PNG encoder for screenshots.
@@ -19,6 +20,7 @@ mod cpu;
 mod debugger;
 pub mod disasm;
 mod expr;
+pub mod hints;
 pub mod png;
 pub mod registers;
 pub mod search;
