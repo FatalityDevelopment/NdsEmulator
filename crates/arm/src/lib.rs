@@ -6,6 +6,9 @@
 //! loads, and the different rules for misaligned halfword loads and for
 //! LDM/STM with the base register in the list).
 //!
+//! Both instruction sets are implemented: ARM state in `arm/`, Thumb state
+//! in `thumb.rs` (mostly by translation to the equivalent ARM encoding).
+//!
 //! The core reaches memory through the [`Bus`] trait; the system crate
 //! implements it once per CPU with that CPU's memory map.
 //!
@@ -16,6 +19,7 @@ mod arm;
 mod bus;
 mod cpu;
 mod psr;
+mod thumb;
 
 pub use bus::Bus;
 pub use cpu::{Arm, ArmError, Exception, Model};

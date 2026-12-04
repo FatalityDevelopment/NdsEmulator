@@ -356,7 +356,15 @@ impl Arm {
         }
         let pc = self.r[15];
         if self.cpsr.thumb() {
-            return Err(self.unimplemented(pc, u32::from(bus.read16(pc & !1)), "Thumb state"));
+            let opcode = u32::from(bus.read16(pc & !1));
+            self.r[15] = pc.wrapping_add(4);
+            self.branched = false;
+            self.execute_thumb(bus, opcode, pc);
+            if !self.branched {
+                self.r[15] = pc.wrapping_add(2);
+            }
+            self.cycles += 1;
+            return Ok(());
         }
         let opcode = bus.read32(pc & !3);
         self.r[15] = pc.wrapping_add(8);

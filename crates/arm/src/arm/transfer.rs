@@ -144,7 +144,8 @@ impl Arm {
 
     /// LDM and STM. Registers go lowest-numbered to the lowest address.
     ///
-    /// - An empty list transfers R15 alone and moves the base by 0x40.
+    /// - An empty list moves the base by 0x40; ARMv4 transfers R15 alone,
+    ///   ARMv5 transfers nothing.
     /// - S bit (bit 22): with R15 loaded, the SPSR is copied to the CPSR
     ///   (exception return); otherwise the User-mode registers are used.
     /// - Base in the list, STM: ARMv4 stores the old base only if it is the
@@ -155,7 +156,11 @@ impl Arm {
     pub(crate) fn op_block_transfer<B: Bus>(&mut self, bus: &mut B, op: u32) {
         let rn = ((op >> 16) & 0xF) as usize;
         let list = op & 0xFFFF;
-        let (list, bytes) = if list == 0 { (1 << 15, 0x40) } else { (list, list.count_ones() * 4) };
+        let (list, bytes) = match list {
+            0 if self.v5() => (0, 0x40),
+            0 => (1 << 15, 0x40),
+            _ => (list, list.count_ones() * 4),
+        };
         let base = self.r[rn];
         let up = op & bit::U != 0;
         // Lowest address accessed; the P bit picks before/after per step.

@@ -5,7 +5,7 @@
 | Workspace, CI, rules, skills | ✅ Done | Same rules as Ps2Emulator |
 | Cartridge image (header, CRC16, NitroFS) | ✅ Done | `nds info --files` |
 | ARM interpreter, ARM state | ✅ Done | ARMv4T + ARMv5TE instructions (no coprocessors), modes, exceptions, IRQ; 1 cycle per instruction |
-| Thumb state | ⏳ | Next | |
+| Thumb state | ✅ Done | Translated to ARM encodings where the semantics match | |
 | CP15, TCMs | ⏳ | |
 | Disassembler / assembler | ⏳ | Needed by the debugger |
 | System: buses, scheduler, IRQ, timers, DMA, IPC, maths | ⏳ | |

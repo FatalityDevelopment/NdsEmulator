@@ -16,7 +16,7 @@ description: How to add, fix or review ARM and Thumb instructions in crates/arm 
 | `arm/alu.rs` | barrel shifter, data processing, MRS/MSR |
 | `arm/multiply.rs` | MUL/MLA, long multiplies, DSP multiplies, QADD family, CLZ |
 | `arm/transfer.rs` | LDR/STR(B), halfword/signed, LDRD/STRD, SWP, LDM/STM |
-| `thumb/` (next) | Thumb decode and handlers, reusing the ALU helpers |
+| `crates/arm/src/thumb.rs` | Thumb decode; most formats translate to the ARM encoding and run the ARM handler, the rest (PC-relative, SP adjust, LDMIA/STMIA, branches, BL pairs) run directly |
 
 ## Execution model
 
@@ -44,6 +44,8 @@ description: How to add, fix or review ARM and Thumb instructions in crates/arm 
 | STM, base in list (not first) | old base | new base |
 | LDM, base in list | writeback unless base is the highest of several | loaded value, no writeback |
 | Exception vectors | `0xFFFF_0000` (CP15 V) | `0` |
+| LDM/STM, empty list | nothing transferred, base ± 0x40 | R15 transferred, base ± 0x40 |
+| Thumb BLX (register and `11101` suffix), BKPT | yes | undefined |
 
 ## Exceptions vs. errors
 
@@ -54,7 +56,9 @@ description: How to add, fix or review ARM and Thumb instructions in crates/arm 
 
 ## Adding an instruction — checklist
 
-1. Find its encoding class in `arm/mod.rs` (or the Thumb decoder). Keep the
+1. Find its encoding class in `arm/mod.rs` (or `thumb.rs`). A Thumb
+   instruction that is exactly an ARM one should translate to that ARM
+   encoding rather than get its own handler. Keep the
    fixed-bit checks ordered from most to least specific.
 2. Semantics: ARM ARM pseudocode → GBATEK "ARM Opcodes …" / "THUMB Opcodes …"
    → PX86-NintendoDS (`../PX86-NintendoDS/Px86.NintendoDS.Common/Cpu/`) for
@@ -70,7 +74,6 @@ description: How to add, fix or review ARM and Thumb instructions in crates/arm 
 
 ## Known gaps (good next tasks)
 
-- Thumb state (`step` reports `Unimplemented("Thumb state")`).
 - CP15 (MRC/MCR to p15 on the ARM9 report `Unimplemented`): control
   register, TCM regions, protection unit registers, wait-for-interrupt.
 - Cycle timing: one cycle per instruction for now; needs waitstates from the

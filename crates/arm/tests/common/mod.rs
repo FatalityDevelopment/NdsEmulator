@@ -109,3 +109,43 @@ pub fn exec_on(model: Model, op: u32, regs: &[(usize, u32)]) -> (Arm, TestBus) {
         }
     })
 }
+
+/// System mode with the T bit: Thumb state.
+pub const THUMB_MODE: u32 = SYSTEM_MODE | 1 << 5;
+
+/// A core of `model` in Thumb state with the halfwords of `program` at
+/// `PROGRAM_BASE`, run through `prepare` and then `steps` instructions.
+pub fn run_thumb(
+    model: Model,
+    program: &[u16],
+    steps: usize,
+    prepare: impl FnOnce(&mut Arm, &mut TestBus),
+) -> (Arm, TestBus) {
+    let mut bus = TestBus::new();
+    for (i, &half) in program.iter().enumerate() {
+        let addr = PROGRAM_BASE + 2 * i as u32;
+        bus.write16(addr, half);
+    }
+    let mut cpu = Arm::new(model);
+    cpu.set_cpsr(THUMB_MODE);
+    cpu.set_reg(15, PROGRAM_BASE);
+    prepare(&mut cpu, &mut bus);
+    for _ in 0..steps {
+        cpu.step(&mut bus).expect("instruction should be implemented");
+    }
+    (cpu, bus)
+}
+
+/// One Thumb instruction on the ARM9 with preset registers.
+pub fn thumb(op: u16, regs: &[(usize, u32)]) -> Arm {
+    thumb_on(Model::Arm9, op, regs).0
+}
+
+/// One Thumb instruction on `model` with preset registers.
+pub fn thumb_on(model: Model, op: u16, regs: &[(usize, u32)]) -> (Arm, TestBus) {
+    run_thumb(model, &[op], 1, |cpu, _| {
+        for &(r, v) in regs {
+            cpu.set_reg(r, v);
+        }
+    })
+}
