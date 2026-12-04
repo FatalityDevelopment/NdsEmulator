@@ -14,20 +14,40 @@ pack lists it as an emulator.
 ## In this repository (done)
 
 - **`crates/debug`** (`nds-debug`): the debugger engine, no networking.
-  - Execution: pause, resume, step and step over per CPU (the other CPU
-    keeps pace), run to an address, frame advance.
+  - Execution: pause, resume, step into, over and out per CPU (the other
+    CPU keeps pace), run to an address, frame advance.
   - Execution breakpoints per CPU, pausing or logging, with hit targets
     and temporary breakpoints.
   - Watchpoints: read, write or any access to a range, on one CPU or
     either, pausing after the instruction or logging (`{pc}`, `{address}`,
     `{value}`, `{size}`). Main RAM's mirrors count as one address. The
     CPUs' own accesses are seen; DMA and the HLE BIOS's are not.
+  - Conditions on both, in the protocol's expression language: registers
+    (`r0`, `sp`, `cpsr`), memory (`u32[0x02000000]`, `u8[main-ram:0x100]`,
+    signed `s16[…]`), numbers and C operators; watchpoints add the
+    access's `address`, `value` and `size`. Only hits whose condition
+    holds count. Log messages take `{expression}`s the same way. A
+    condition that cannot be evaluated (unreadable memory) stops the
+    console and says why.
+  - Call stacks, from each function's prologue (DS code keeps no frame
+    pointer): the push that saved `lr` and the stack it reserved give the
+    return address; a return address counts only after a call. Step out
+    runs to the caller's return address, at the caller's stack depth (so
+    recursion does not stop it early).
   - Memory spaces: `arm9` and `arm7` (each CPU's bus), `main-ram`,
     `shared-wram`, `arm7-wram`, `itcm`, `dtcm`, `vram` (banks A–I),
-    `palette`, `oam`, `bios9`, `bios7`, `cart-rom`. Reads can peek (the
+    `palette`, `oam`, `bios9`, `bios7`, `firmware` (the SPI flash, read
+    only), `cart-rom`, `cart-save` (the save chip, writable). Reads can peek (the
     FIFO registers that pop are skipped).
   - Registers by name, CPSR/SPSR with their fields, the ARM9's CP15.
   - Disassembly with control flow and branch targets.
+  - Value searches (`search.rs`): a first scan over up to 16 MiB of a
+    space (integers, floats, bytes or text; equal, not equal, greater,
+    less, between or unknown), then scans that narrow it against a value
+    or the last scan (changed, unchanged, increased, decreased, by an
+    amount), with undo. Pointer chains through main RAM that lead to an
+    address. Snapshots of memory (16 kept) and their differences, as
+    changed runs.
 
   It costs nothing while nothing is armed: the console then runs its
   plain loop. Armed, slices go through a probe that checks each
@@ -39,8 +59,13 @@ pack lists it as an emulator.
   (protox compiles `proto/consoledbg/v1`, a copy of the
   console-debug-protocol repository's files, so no `protoc` is needed).
   It serves Target, Session, Execution, Breakpoints, Memory, Registers,
-  Code, Media (screenshots and frame streams of both screens, RGBA8 or
-  PNG) and Input (the buttons). Requests become jobs that the emulation
+  Code, Threads (call stacks), Search, Snapshots, Media (screenshots and
+  frame streams of both screens, RGBA8 or PNG) and Input (the buttons, and
+  the bottom screen's `touch` pointer) and Storage (the save chip as the
+  slot `cart-save`: its formats are the chip types, stored as `.sav`
+  files; Create, Insert while paused, Flush; the chip cannot be ejected).
+  Saves are `<game>.sav` beside the game, written every second when they
+  change. Requests become jobs that the emulation
   thread runs between slices; the console has one owner and no locks.
 - **`nds run game.nds --debug-server <port | address:port> [--port-file f]`**:
   the game runs in real time under the server until stopped; a bare port
@@ -55,14 +80,25 @@ pack lists it as an emulator.
   `nds_pause`, `nds_resume`, `nds_step`, `nds_run_to`, `nds_frame_advance`,
   `nds_wait_for_pause`, `nds_read_memory`, `nds_write_memory`,
   `nds_registers`, `nds_set_register`, `nds_disassemble`,
-  `nds_set_breakpoint`, `nds_set_watchpoint`, `nds_list_breakpoints`,
-  `nds_remove_breakpoint`, `nds_screenshot` (PNG) and `nds_press`.
-  `--readonly` leaves out the three that change the game.
+  `nds_set_breakpoint`, `nds_set_watchpoint` (both with conditions),
+  `nds_list_breakpoints`, `nds_remove_breakpoint`, `nds_call_stack`,
+  `nds_search_start`, `nds_search_next`, `nds_search_undo`,
+  `nds_search_results`, `nds_find_pointers`, `nds_snapshot`,
+  `nds_snapshots`, `nds_snapshot_diff`, `nds_drop_snapshot`,
+  `nds_screenshot` (PNG), `nds_press` and `nds_touch`; `nds_step` steps
+  into, over or out.
+  `--readonly` leaves out the four that change the game.
 
-Capabilities claimed in `Describe`: `breakpoints.exec`, `breakpoints.memory`, `breakpoints.log`,
-`execution.step-over`, `execution.run-to`, `execution.frame-advance`,
-`execution.reset`, `memory.peek`, `code.disassemble`, `input.inject`,
-`media.frames.png`. Methods for what is missing answer UNIMPLEMENTED.
+Capabilities claimed in `Describe`: `breakpoints.exec`,
+`breakpoints.memory`, `breakpoints.condition`, `breakpoints.log`,
+`execution.step-over`, `execution.step-out`, `execution.run-to`,
+`execution.frame-advance`, `execution.reset`, `memory.peek`,
+`code.disassemble`, `call-stack`, `search`, `snapshots`,
+`snapshots.history`, `input.inject`, `media.audio`, `media.frames.png`,
+`storage.create`. `Media.Audio` streams the sound as one chunk per frame
+(16-bit stereo, 32728 Hz).
+Methods for what
+is missing answer UNIMPLEMENTED.
 
 ## In Code Designer Studio
 
@@ -73,9 +109,6 @@ on the DS as they do on the PS2.
 
 ## Next
 
-1. Breakpoint conditions, step out, call stacks.
-2. Memory watches, scans and snapshots (`Search`, `Snapshots`), cheats.
-3. `Storage` for the cartridge's save memory once backup memory is
-   emulated; touch input once the SPI bus is.
-4. The assembler (`Code.Assemble`); MCP over HTTP on the debug server's
+1. Cheats (codes applied every frame).
+2. The assembler (`Code.Assemble`); MCP over HTTP on the debug server's
    port, as Ps2Emulator serves it.

@@ -12,7 +12,8 @@
 //!   (twice), the header CRC and the secure area CRC; `0x027F_F850` and
 //!   `0x027F_FC10` = `0x5835`, `0x027F_FC30` = `0xFFFF`, `0x027F_FC40` = 1
 //!   (booted from a cartridge).
-//! - The firmware's user settings (`0x70` bytes) at `0x027F_FC80`.
+//! - The firmware's user settings (`0x70` bytes) at `0x027F_FC80`, from
+//!   the firmware loaded (a dump or the generated image).
 //! - POSTFLG = 1, POWCNT1 = `0x820F`, POWCNT2 = 1, SOUNDBIAS = `0x200`,
 //!   the slot enabled.
 //! - Both CPUs in System mode at their entry points (R12 = LR = entry) with
@@ -68,7 +69,8 @@ impl Nds {
         self.hw.write9::<2>(0x027F_FC10, 0x5835);
         self.hw.write9::<2>(0x027F_FC30, 0xFFFF);
         self.hw.write9::<2>(0x027F_FC40, 0x0001);
-        copy(&mut self.hw, &user_settings(), USER_SETTINGS_ADDRESS, false);
+        let settings = self.hw.spi.firmware.user_settings().to_vec();
+        copy(&mut self.hw, &settings, USER_SETTINGS_ADDRESS, false);
         self.hw.set_boot_registers();
 
         start(&mut self.arm9, arm9.entry, [0x0300_3F80, 0x0300_3FC0, 0x0300_2F7C]);
@@ -96,30 +98,4 @@ fn start(cpu: &mut Arm, entry: u32, [irq, svc, sys]: [u32; 3]) {
     cpu.set_reg(12, entry);
     cpu.set_reg(14, entry);
     cpu.set_reg(15, entry);
-}
-
-/// Default firmware user settings: version 5, nickname "NDS", birthday
-/// 1 January, English, touch calibration points at (31, 31) and (223, 159)
-/// on the line ADC = pixel × 16 (as the SPI touch screen will report).
-#[must_use]
-pub fn user_settings() -> [u8; 0x70] {
-    let mut s = [0u8; 0x70];
-    s[0x00] = 5;
-    s[0x02] = 11; // favourite colour
-    s[0x03] = 1; // birth month
-    s[0x04] = 1; // birth day
-    for (i, c) in "NDS".encode_utf16().enumerate() {
-        s[0x06 + i * 2..0x08 + i * 2].copy_from_slice(&c.to_le_bytes());
-    }
-    s[0x1A] = 3; // nickname length
-    for (offset, (x, y)) in [(0x58, (31u16, 31u16)), (0x5E, (223, 159))] {
-        s[offset..offset + 2].copy_from_slice(&(x * 16).to_le_bytes());
-        s[offset + 2..offset + 4].copy_from_slice(&(y * 16).to_le_bytes());
-        s[offset + 4] = (x + 1) as u8;
-        s[offset + 5] = (y + 1) as u8;
-    }
-    s[0x64..0x66].copy_from_slice(&(0xFC01u16).to_le_bytes()); // English
-    s[0x66] = 26; // year (2026)
-    s[0x6C..0x70].fill(0xFF);
-    s
 }

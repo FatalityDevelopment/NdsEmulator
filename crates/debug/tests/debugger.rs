@@ -7,6 +7,7 @@ use nds_cart::Rom;
 use nds_debug::{
     Action, Breakpoint, Cpu, Debugger, Event, Kind, StopReason,
     disasm::{self, Flow},
+    stack,
 };
 use nds_system::{Nds, lcd::FRAME_CYCLES};
 
@@ -228,4 +229,165 @@ fn watchpoints_stop_after_the_access() {
     let pause = debugger.paused().unwrap();
     assert_eq!((pause.reason, pause.pcs[0]), (StopReason::Watchpoint(write.id), 0x0200_000C));
     assert_eq!(pause.access.unwrap().access.size, 1);
+}
+
+/// At 0x0200_0000 (ARM; llvm-mc -triple=armv5te, `bl` as `bl #offset`):
+/// ```text
+/// 000 main:  mov r0, #0
+/// 004 loop:  bl outer
+/// 008        add r0, r0, #1
+/// 00c        str r0, [r5]
+/// 010        b loop
+/// 014 outer: push {r4, lr}
+/// 018        sub sp, sp, #8
+/// 01c        mov r4, r0
+/// 020        bl inner
+/// 024        add sp, sp, #8
+/// 028        pop {r4, pc}
+/// 02c inner: mov r1, r4
+/// 030        bx lr
+/// ```
+const CALLS: [u32; 13] = [
+    0xE3A0_0000,
+    0xEB00_0002,
+    0xE280_0001,
+    0xE585_0000,
+    0xEAFF_FFFB,
+    0xE92D_4010,
+    0xE24D_D008,
+    0xE1A0_4000,
+    0xEB00_0001,
+    0xE28D_D008,
+    0xE8BD_8010,
+    0xE1A0_1004,
+    0xE12F_FF1E,
+];
+const STACK: u32 = 0x0230_0000;
+const COUNTER: u32 = 0x0210_0000;
+
+fn calls() -> (Nds, Debugger) {
+    let (mut nds, debugger) = program(&CALLS);
+    nds.arm9.set_reg(13, STACK);
+    nds.arm9.set_reg(5, COUNTER);
+    (nds, debugger)
+}
+
+#[test]
+fn conditions_choose_which_hits_count() {
+    let (mut nds, mut debugger) = calls();
+    // Stop in `inner` on its fourth call only.
+    let mut inner = Breakpoint::new(Cpu::Arm9, 0x0200_002C);
+    inner.condition = "r4 == 3".into();
+    let inner = debugger.set_breakpoint(inner).unwrap();
+    debugger.resume(&nds);
+    debugger.run(&mut nds, FRAME_CYCLES);
+    let pause = debugger.paused().unwrap().clone();
+    assert_eq!((pause.reason, pause.pcs[0]), (StopReason::Breakpoint(inner.id), 0x0200_002C));
+    assert_eq!(nds.arm9.reg(4), 3);
+    assert_eq!(debugger.breakpoints().next().unwrap().hits, 1, "only true hits count");
+    debugger.remove_breakpoint(inner.id).unwrap();
+
+    // A logging breakpoint reading memory, and a watchpoint on a value.
+    let mut log = Breakpoint::new(Cpu::Arm9, 0x0200_0008);
+    log.condition = "u32[r5] >= 4 && u32[main-ram:0x100000] < 6".into();
+    log.action = Action::Log;
+    log.log_format = "counter {u32[r5]}, r0 + 1 = {r0 + 1}".into();
+    let log = debugger.set_breakpoint(log).unwrap();
+    let mut watch = Breakpoint::watch(Kind::Write, Some(Cpu::Arm9), COUNTER, 4);
+    watch.condition = "value == 7 && size == 4 && r0 == value".into();
+    let watch = debugger.set_breakpoint(watch).unwrap();
+    debugger.take_events();
+    debugger.resume(&nds);
+    debugger.run(&mut nds, FRAME_CYCLES);
+    let pause = debugger.paused().unwrap().clone();
+    assert_eq!(pause.reason, StopReason::Watchpoint(watch.id));
+    assert_eq!((pause.pcs[0], pause.access.unwrap().access.value), (0x0200_0010, 7));
+    let logged: Vec<_> = debugger
+        .take_events()
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::Logged { id, message, .. } => Some((id, message)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        logged,
+        [
+            (log.id, "counter 00000004, r0 + 1 = 00000005".to_string()),
+            (log.id, "counter 00000005, r0 + 1 = 00000006".to_string()),
+        ]
+    );
+    let counts: Vec<_> = debugger.breakpoints().map(|b| b.hits).collect();
+    assert_eq!(counts, [2, 1]);
+
+    // A condition that cannot be evaluated stops, saying why.
+    debugger.remove_breakpoint(log.id).unwrap();
+    debugger.remove_breakpoint(watch.id).unwrap();
+    let mut broken = Breakpoint::new(Cpu::Arm9, 0x0200_0008);
+    broken.condition = "u32[0x0410_0000] == 1".into();
+    debugger.set_breakpoint(broken).unwrap();
+    debugger.resume(&nds);
+    debugger.run(&mut nds, FRAME_CYCLES);
+    let pause = debugger.paused().unwrap();
+    assert!(pause.message.contains("cannot be read"), "{}", pause.message);
+}
+
+#[test]
+fn call_stacks_and_step_out() {
+    let (mut nds, mut debugger) = calls();
+    let inner = debugger.set_breakpoint(Breakpoint::new(Cpu::Arm9, 0x0200_002C)).unwrap();
+    debugger.resume(&nds);
+    debugger.run(&mut nds, FRAME_CYCLES);
+    assert_eq!(debugger.paused().unwrap().pcs[0], 0x0200_002C);
+    debugger.remove_breakpoint(inner.id).unwrap();
+
+    let frames = stack::call_stack(&mut nds, Cpu::Arm9);
+    let summary: Vec<_> = frames.iter().map(|f| (f.pc, f.sp, f.function, f.size)).collect();
+    assert_eq!(
+        summary,
+        [
+            (0x0200_002C, STACK - 16, None, 0),
+            (0x0200_0024, STACK - 16, Some(0x0200_0014), 16),
+            (0x0200_0008, STACK, None, 0),
+        ]
+    );
+
+    // Out of `inner` to `outer`, then out of `outer` to `main`.
+    let pause = debugger.step_out(&mut nds, Cpu::Arm9).unwrap().unwrap();
+    assert_eq!((pause.reason, pause.pcs[0]), (StopReason::Step, 0x0200_0024));
+    let pause = debugger.step_out(&mut nds, Cpu::Arm9).unwrap().unwrap();
+    assert_eq!(pause.pcs[0], 0x0200_0008);
+    assert_eq!(nds.arm9.reg(13), STACK);
+    // `main` has no caller.
+    assert_eq!(debugger.step_out(&mut nds, Cpu::Arm9), Err(nds_debug::DebugError::NoCaller));
+}
+
+#[test]
+fn thumb_call_stacks() {
+    // Thumb at 0x0200_0000 (llvm-mc -triple=thumbv5te):
+    // 000 main: bl outer; 004 b main; 006 outer: push {r4, lr};
+    // 008 bl inner; 00c pop {r4, pc}; 00e inner: movs r1, #1; 010 bx lr
+    let halves: [u16; 10] =
+        [0xF000, 0xF801, 0xE7FC, 0xB510, 0xF000, 0xF801, 0xBD10, 0x2101, 0x4770, 0];
+    let words: Vec<u32> =
+        halves.chunks(2).map(|h| u32::from(h[0]) | u32::from(h[1]) << 16).collect();
+    let (mut nds, mut debugger) = program(&words);
+    nds.arm9.set_cpsr(0xFF); // Thumb, System mode, interrupts off
+    nds.arm9.set_reg(15, 0x0200_0000);
+    nds.arm9.set_reg(13, STACK);
+    debugger.set_breakpoint(Breakpoint::new(Cpu::Arm9, 0x0200_000E)).unwrap();
+    debugger.resume(&nds);
+    debugger.run(&mut nds, FRAME_CYCLES);
+    assert_eq!(debugger.paused().unwrap().pcs[0], 0x0200_000E);
+
+    let frames = stack::call_stack(&mut nds, Cpu::Arm9);
+    let summary: Vec<_> = frames.iter().map(|f| (f.pc, f.thumb, f.function)).collect();
+    assert_eq!(
+        summary,
+        [
+            (0x0200_000E, true, None),
+            (0x0200_000C, true, Some(0x0200_0006)),
+            (0x0200_0004, true, None)
+        ]
+    );
 }

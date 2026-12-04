@@ -19,6 +19,8 @@ pub enum Event {
     Timer9(u8),
     /// ARM7 timer `n` overflows.
     Timer7(u8),
+    /// The sound processor makes an output sample.
+    Sound,
 }
 
 /// Pending events, at most one of each kind. The list is short (a handful

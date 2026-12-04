@@ -31,7 +31,8 @@
 //! "DS I/O Maps".
 
 use nds_arm::{Bus, Cp15};
-use nds_video::{Engine, Memory, vram::Vram};
+use nds_spu::Spu;
+use nds_video::{Engine, Gpu3d, Memory, vram::Vram};
 
 use crate::{
     cart::Slot,
@@ -41,7 +42,9 @@ use crate::{
     lcd::{self, Lcd},
     math::Maths,
     memory::{self, read16, read32, write16, write32},
+    rtc::Rtc,
     scheduler::{Event, Scheduler},
+    spi::Spi,
     timers::Timers,
 };
 
@@ -136,9 +139,12 @@ pub struct Hardware {
     /// The 2D engines, A and B (registers at `0x0400_0000` and
     /// `0x0400_1000`).
     pub engines: [Engine; 2],
-    /// The sound registers (`0x0400_0400`–`0x0400_051F`), stored until the
-    /// SPU exists.
-    pub sound_regs: Box<[u8]>,
+    /// The 3D engine (ARM9 `0x0400_0060`, `0x0400_0320`–`0x0400_06A3`).
+    pub gpu3d: Gpu3d,
+    /// The sound processor (ARM7 `0x0400_0400`–`0x0400_051F`).
+    pub spu: Spu,
+    /// When the sound processor's next sample is due.
+    sound_time: u64,
     /// The interrupt controllers.
     pub irq: [Irq; 2],
     /// The event scheduler.
@@ -153,6 +159,10 @@ pub struct Hardware {
     pub maths: Maths,
     /// The cartridge slot.
     pub slot: Slot,
+    /// The SPI bus: power manager, firmware, touch screen (ARM7).
+    pub spi: Spi,
+    /// The real-time clock (ARM7).
+    pub rtc: Rtc,
     /// LCD timing.
     pub lcd: Lcd,
     /// KEYINPUT: bits 0–9 A, B, Select, Start, Right, Left, Up, Down, R, L;
@@ -199,7 +209,9 @@ impl Hardware {
             oam: memory::zeroed(0x800),
             vram: Vram::new(),
             engines: [Engine::new(true), Engine::new(false)],
-            sound_regs: memory::zeroed(0x120),
+            gpu3d: Gpu3d::new(),
+            spu: Spu::new(),
+            sound_time: SOUND_CYCLES,
             irq: [Irq::default(), Irq::default()],
             scheduler: Scheduler::new(),
             timers: [Timers::new(false), Timers::new(true)],
@@ -207,6 +219,8 @@ impl Hardware {
             ipc: Ipc::default(),
             maths: Maths::default(),
             slot: Slot::default(),
+            spi: Spi::default(),
+            rtc: Rtc::new(),
             lcd: Lcd::default(),
             keyinput: 0x03FF,
             extkeyin: 0x007F,
@@ -225,6 +239,7 @@ impl Hardware {
         hw.set_wramcnt(0);
         hw.scheduler.schedule(Event::HBlank, lcd::HBLANK_START);
         hw.scheduler.schedule(Event::LineEnd, lcd::LINE_CYCLES);
+        hw.scheduler.schedule(Event::Sound, SOUND_CYCLES * SOUND_BATCH);
         hw
     }
 
@@ -262,6 +277,13 @@ impl Hardware {
     #[must_use]
     pub fn powcnt1(&self) -> u16 {
         self.powcnt1
+    }
+
+    /// Puts the pen on the bottom screen at a pixel, or lifts it
+    /// (EXTKEYIN bit 6 and the touch screen controller).
+    pub fn set_pen(&mut self, pen: Option<(u8, u8)>) {
+        self.spi.touch.pen = pen.map(|(x, y)| (x, y.min(191)));
+        self.extkeyin = (self.extkeyin & !0x40) | if pen.is_some() { 0 } else { 0x40 };
     }
 
     /// Sets the pressed keys: KEYINPUT bits 0–9 and EXTKEYIN bits 0–1 (X,
@@ -312,6 +334,10 @@ impl Hardware {
                 if self.lcd.vcount == lcd::VISIBLE_LINES {
                     self.lcd.frames += 1;
                     self.engines.iter_mut().for_each(Engine::vblank);
+                    // POWCNT1 bits 2 and 3 power the rendering and geometry
+                    // engines.
+                    self.gpu3d.vblank(&self.vram, self.powcnt1 & 0xC == 0xC);
+                    self.run_geometry_dma();
                     for cpu in [ARM9, ARM7] {
                         if self.lcd.dispstat[cpu] & (1 << 3) != 0 {
                             self.irq[cpu].request(source::VBLANK);
@@ -319,6 +345,7 @@ impl Hardware {
                         self.trigger_dma(cpu, Timing::VBlank);
                     }
                 }
+                self.check_gxfifo_irq();
                 for cpu in [ARM9, ARM7] {
                     if self.lcd.dispstat[cpu] & (1 << 5) != 0
                         && self.lcd.vcount == self.lcd.vcount_setting(cpu)
@@ -336,6 +363,10 @@ impl Hardware {
                 let bits = self.timers[ARM7].overflow(n.into(), time, &mut self.scheduler);
                 self.irq[ARM7].request(bits);
             }
+            Event::Sound => {
+                self.sync_sound(time);
+                self.scheduler.schedule(Event::Sound, time + SOUND_CYCLES * SOUND_BATCH);
+            }
         }
     }
 
@@ -352,6 +383,7 @@ impl Hardware {
                 vram: &self.vram,
                 palette: &self.palette[half.clone()],
                 oam: &self.oam[half],
+                gpu3d: (i == 0).then_some(&self.gpu3d),
             };
             engine.render_line(line, powered, &memory);
         }
@@ -369,6 +401,34 @@ impl Hardware {
         }
     }
 
+    // ── Sound ───────────────────────────────────────────────────────────
+
+    /// Makes the sound samples due by `now`. Samples are made in batches
+    /// (an event every [`SOUND_BATCH`] samples) and before every access to
+    /// the sound registers, so the registers read as if made on time.
+    pub(crate) fn sync_sound(&mut self, now: u64) {
+        // POWCNT2 bit 0 powers the speakers.
+        let powered = self.powcnt2 & 1 != 0;
+        while self.sound_time <= now {
+            let (spu, mut memory) = self.sound();
+            spu.sample(powered, &mut memory);
+            self.sound_time += SOUND_CYCLES;
+        }
+    }
+
+    /// The sound processor and the memory it reads and captures into.
+    fn sound(&mut self) -> (&mut Spu, SoundMemory<'_>) {
+        let memory = SoundMemory {
+            bios7: &self.bios7,
+            main_ram: &mut self.main_ram,
+            shared_wram: &mut self.shared_wram,
+            arm7_wram: &mut self.arm7_wram,
+            vram: &mut self.vram,
+            wram: self.wram_map[ARM7],
+        };
+        (&mut self.spu, memory)
+    }
+
     // ── DMA ─────────────────────────────────────────────────────────────
 
     fn trigger_dma(&mut self, cpu: usize, timing: Timing) {
@@ -382,8 +442,14 @@ impl Hardware {
 
     /// Runs one start of channel `n` of CPU `cpu`.
     fn run_dma(&mut self, cpu: usize, n: usize) {
-        let count = self.dma[cpu].count(n);
+        let timing = self.dma[cpu].timing(n);
         let channel = self.dma[cpu].channels[n];
+        // A geometry FIFO transfer moves its count 112 words at a time.
+        let (count, last) = if timing == Timing::GeometryFifo {
+            (channel.remaining.min(112), channel.remaining <= 112)
+        } else {
+            (self.dma[cpu].count(n), true)
+        };
         let control = channel.control;
         let wide = control & (1 << 26) != 0;
         let unit = if wide { 4 } else { 2 };
@@ -409,16 +475,42 @@ impl Hardware {
             dst = dst.wrapping_add(dst_step);
         }
         self.dma_active = false;
-        let timing = self.dma[cpu].timing(n);
         let dest_mask = self.dma[cpu].dest_mask(n);
         let ch = &mut self.dma[cpu].channels[n];
         ch.src = src;
         ch.dst = if (control >> 21) & 3 == 3 { ch.dest & dest_mask } else { dst };
-        if control & (1 << 25) == 0 || timing == Timing::Immediate {
+        if timing == Timing::GeometryFifo {
+            ch.remaining -= count;
+            if !last {
+                return;
+            }
+            ch.control &= !(1 << 31);
+        } else if control & (1 << 25) == 0 || timing == Timing::Immediate {
             ch.control &= !(1 << 31);
         }
         if control & (1 << 30) != 0 {
             self.irq[cpu].request(source::dma(n));
+        }
+    }
+
+    /// Feeds the geometry FIFO from GXFIFO DMA while it is less than half
+    /// full. Every start moves words or ends the channel, so this ends.
+    fn run_geometry_dma(&mut self) {
+        if self.dma_active {
+            return;
+        }
+        while self.gpu3d.wants_data() {
+            let waiting = self.dma[ARM9].waiting_for(Timing::GeometryFifo);
+            let Some(n) = (0..4).find(|n| waiting & (1 << n) != 0) else { break };
+            self.run_dma(ARM9, n);
+        }
+        self.check_gxfifo_irq();
+    }
+
+    /// Raises the GXFIFO IRQ while its condition holds.
+    fn check_gxfifo_irq(&mut self) {
+        if self.gpu3d.irq() {
+            self.irq[ARM9].request(source::GXFIFO);
         }
     }
 
@@ -592,7 +684,9 @@ impl Hardware {
         let arm9 = cpu == ARM9;
         match addr {
             0x0400_0004 => u32::from(self.lcd.status(cpu)) | u32::from(self.lcd.vcount) << 16,
+            0x0400_0060 if arm9 => self.gpu3d.disp3dcnt().into(),
             0x0400_0000..=0x0400_006C if arm9 => self.engines[0].read32(addr),
+            0x0400_0320..=0x0400_06A0 if arm9 => self.gpu3d.read32(addr & 0xFFF),
             0x0400_1000..=0x0400_106C if arm9 => self.engines[1].read32(addr),
             0x0400_00B0..=0x0400_00DC => {
                 let (n, reg) = (((addr - 0x0400_00B0) / 12) as usize, (addr - 0x0400_00B0) % 12);
@@ -612,15 +706,19 @@ impl Hardware {
             }
             0x0400_0130 => u32::from(self.keyinput) | u32::from(self.keycnt[cpu]) << 16,
             0x0400_0134 if !arm9 => u32::from(self.rcnt) | u32::from(self.extkeyin) << 16,
+            0x0400_0138 if !arm9 => self.rtc.read().into(),
             0x0400_0180 => self.ipc.sync(cpu).into(),
             0x0400_0184 => self.ipc.control(cpu).into(),
-            0x0400_01A0 => u32::from(self.slot.spi_control) | 0xFF << 16,
+            0x0400_01A0 => u32::from(self.slot.spi_control) | u32::from(self.slot.spi_data) << 16,
             0x0400_01A4 => self.slot.rom_control,
             0x0400_01A8 => {
                 u32::from_le_bytes(self.slot.command[0..4].try_into().unwrap_or_default())
             }
             0x0400_01AC => {
                 u32::from_le_bytes(self.slot.command[4..8].try_into().unwrap_or_default())
+            }
+            0x0400_01C0 if !arm9 => {
+                u32::from(self.spi.control()) | u32::from(self.spi.data()) << 16
             }
             0x0400_0204 => {
                 // One register: the ARM7 owns bits 0–6 (its GBA slot
@@ -662,7 +760,8 @@ impl Hardware {
             0x0400_0300 => u32::from(self.postflg[cpu]),
             0x0400_0304 => u32::from(if arm9 { self.powcnt1 } else { self.powcnt2 }),
             0x0400_0400..=0x0400_051C if !arm9 => {
-                read32(&self.sound_regs, (addr - 0x0400_0400) as usize)
+                self.sync_sound(self.scheduler.now());
+                self.spu.read32(addr - 0x0400_0400)
             }
             0x0410_0000 => {
                 let (value, irq) = self.ipc.receive(cpu);
@@ -687,7 +786,12 @@ impl Hardware {
                     self.lcd.set_status(cpu, status);
                 }
             }
+            0x0400_0060 if arm9 => self.gpu3d.set_disp3dcnt(value as u16, mask as u16),
             0x0400_0000..=0x0400_006C if arm9 => self.engines[0].write32(addr, value, mask),
+            0x0400_0320..=0x0400_06A0 if arm9 => {
+                self.gpu3d.write32(addr & 0xFFF, value, mask);
+                self.check_gxfifo_irq();
+            }
             0x0400_1000..=0x0400_106C if arm9 => self.engines[1].write32(addr, value, mask),
             0x0400_00B0..=0x0400_00DC => {
                 let (n, reg) = (((addr - 0x0400_00B0) / 12) as usize, (addr - 0x0400_00B0) % 12);
@@ -699,8 +803,12 @@ impl Hardware {
                         let control = merge(ch.control, value, mask);
                         if self.dma[cpu].set_control(n, control) {
                             self.run_dma(cpu, n);
-                        } else if self.dma[cpu].timing(n) == Timing::Cartridge {
-                            self.run_cartridge_dma();
+                        } else {
+                            match self.dma[cpu].timing(n) {
+                                Timing::Cartridge => self.run_cartridge_dma(),
+                                Timing::GeometryFifo if arm9 => self.run_geometry_dma(),
+                                _ => {}
+                            }
                         }
                     }
                 }
@@ -730,6 +838,20 @@ impl Hardware {
                     self.rcnt = merge16(self.rcnt, value, mask);
                 }
             }
+            0x0400_0138 if !arm9 => {
+                if low {
+                    let pins = merge16(self.rtc.read(), value, mask);
+                    self.rtc.write(pins, self.scheduler.now());
+                }
+            }
+            0x0400_01C0 if !arm9 => {
+                if low {
+                    self.spi.set_control(merge16(self.spi.control(), value, mask));
+                }
+                if mask & 0x00FF_0000 != 0 && self.spi.transfer((value >> 16) as u8) {
+                    self.irq[ARM7].request(source::SPI);
+                }
+            }
             0x0400_0180 => {
                 if low {
                     let sync = merge16(self.ipc.sync(cpu), value, mask);
@@ -750,7 +872,10 @@ impl Hardware {
             }
             0x0400_01A0 => {
                 if low {
-                    self.slot.spi_control = merge16(self.slot.spi_control, value, mask);
+                    self.slot.set_spi_control(merge16(self.slot.spi_control, value, mask));
+                }
+                if mask & 0x00FF_0000 != 0 {
+                    self.slot.spi_transfer((value >> 16) as u8, self.scheduler.now());
                 }
             }
             0x0400_01A4 => {
@@ -816,20 +941,12 @@ impl Hardware {
                 }
             }
             0x0400_0400..=0x0400_051C if !arm9 => {
-                Self::store_masked(
-                    &mut self.sound_regs,
-                    (addr - 0x0400_0400) as usize,
-                    value,
-                    mask,
-                );
+                self.sync_sound(self.scheduler.now());
+                let (spu, mut memory) = self.sound();
+                spu.write32(addr - 0x0400_0400, value, mask, &mut memory);
             }
             _ => {}
         }
-    }
-
-    fn store_masked(mem: &mut [u8], offset: usize, value: u32, mask: u32) {
-        let old = read32(mem, offset);
-        write32(mem, offset, merge(old, value, mask));
     }
 
     fn write_maths(&mut self, addr: u32, value: u32, mask: u32) {
@@ -875,8 +992,74 @@ impl Hardware {
         self.postflg = [1, 1];
         self.powcnt1 = 0x820F;
         self.powcnt2 = 1;
-        write16(&mut self.sound_regs, 0x104, 0x0200); // SOUNDBIAS
+        let (spu, mut memory) = self.sound();
+        spu.write32(0x104, 0x0200, 0xFFFF, &mut memory); // SOUNDBIAS
         self.slot.spi_control = 0x8000;
+    }
+}
+
+/// ARM9 cycles per sound sample: 1024 system cycles.
+const SOUND_CYCLES: u64 = nds_spu::CYCLES_PER_SAMPLE * 2;
+/// Sound samples made per scheduler event (about 1 ms). Captured data
+/// reaches memory up to this late, unless the sound registers are read.
+const SOUND_BATCH: u64 = 32;
+
+/// The ARM7's memory as the sound processor sees it: the ARM7's map
+/// without I/O and the GBA slot (they read 0).
+struct SoundMemory<'a> {
+    bios7: &'a [u8],
+    main_ram: &'a mut [u8],
+    shared_wram: &'a mut [u8],
+    arm7_wram: &'a mut [u8],
+    vram: &'a mut Vram,
+    wram: Option<(usize, usize)>,
+}
+
+impl SoundMemory<'_> {
+    fn read<const N: usize>(&mut self, addr: u32) -> u32 {
+        match addr >> 23 {
+            0x00 if addr < BIOS7_SIZE as u32 => load::<N>(self.bios7, addr as usize),
+            0x04..=0x05 => load::<N>(self.main_ram, (addr & 0x3F_FFFF) as usize),
+            0x06 => match self.wram {
+                Some((base, mask)) => load::<N>(self.shared_wram, base + (addr as usize & mask)),
+                None => load::<N>(self.arm7_wram, (addr & 0xFFFF) as usize),
+            },
+            0x07 => load::<N>(self.arm7_wram, (addr & 0xFFFF) as usize),
+            0x0C..=0x0D if N == 1 => self.vram.cpu_read8(addr, true).into(),
+            0x0C..=0x0D => self.vram.cpu_read16(addr, true).into(),
+            _ => 0,
+        }
+    }
+
+    fn write<const N: usize>(&mut self, addr: u32, value: u32) {
+        match addr >> 23 {
+            0x04..=0x05 => store::<N>(self.main_ram, (addr & 0x3F_FFFF) as usize, value),
+            0x06 => match self.wram {
+                Some((base, mask)) => {
+                    store::<N>(self.shared_wram, base + (addr as usize & mask), value);
+                }
+                None => store::<N>(self.arm7_wram, (addr & 0xFFFF) as usize, value),
+            },
+            0x07 => store::<N>(self.arm7_wram, (addr & 0xFFFF) as usize, value),
+            0x0C..=0x0D if N == 1 => self.vram.cpu_write8(addr, true, value as u8),
+            0x0C..=0x0D => self.vram.cpu_write16(addr, true, value as u16),
+            _ => {}
+        }
+    }
+}
+
+impl nds_spu::Memory for SoundMemory<'_> {
+    fn read8(&mut self, addr: u32) -> u8 {
+        self.read::<1>(addr) as u8
+    }
+    fn read16(&mut self, addr: u32) -> u16 {
+        self.read::<2>(addr & !1) as u16
+    }
+    fn write8(&mut self, addr: u32, value: u8) {
+        self.write::<1>(addr, value.into());
+    }
+    fn write16(&mut self, addr: u32, value: u16) {
+        self.write::<2>(addr & !1, value.into());
     }
 }
 

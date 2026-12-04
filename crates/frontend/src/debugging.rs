@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 use crate::args::Attach;
 
 use nds_cart::Rom;
-use nds_system::Nds;
+use nds_system::{Config, Nds};
 
 /// Serves the debug server on `addr` while running `rom` in real time:
 /// `frames` frames, or until the process is stopped. With `port_file`,
@@ -21,6 +21,7 @@ pub(crate) fn run(
     frames: Option<u64>,
     addr: SocketAddr,
     port_file: Option<&str>,
+    config: Config,
 ) -> Result<(Nds, u64), String> {
     use std::{
         sync::atomic::AtomicBool,
@@ -31,6 +32,8 @@ pub(crate) fn run(
     use nds_system::{lcd::FRAME_CYCLES, scheduler::ARM9_CLOCK};
 
     let mut session = Session::start(addr).map_err(|e| format!("debug server on {addr}: {e}"))?;
+    session.machine.config = config;
+    session.machine.save_files = true;
     session.machine.boot(rom, path.into());
     let local = session.server.local_addr();
     if let Some(file) = port_file {
@@ -60,6 +63,7 @@ pub(crate) fn run(
             next = now;
         }
     }
+    session.machine.flush_save().map_err(|e| format!("saving the game: {e}"))?;
     Ok((std::mem::take(&mut session.machine.nds), ran))
 }
 
@@ -110,6 +114,7 @@ pub(crate) fn run(
     _frames: Option<u64>,
     _addr: SocketAddr,
     _port_file: Option<&str>,
+    _config: Config,
 ) -> Result<(Nds, u64), String> {
     Err("this nds was built without the `debug-server` feature".into())
 }

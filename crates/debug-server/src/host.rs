@@ -15,8 +15,11 @@ use std::{
 };
 
 use nds_cart::Rom;
-use nds_debug::Debugger;
-use nds_system::Nds;
+use nds_debug::{
+    Debugger,
+    search::{Search, Snapshots},
+};
+use nds_system::{Config, Nds};
 use tokio::sync::{broadcast, oneshot, watch};
 use tonic::Status;
 
@@ -34,12 +37,22 @@ pub struct Game {
 pub struct Machine {
     /// The console.
     pub nds: Nds,
+    /// What each boot makes the console with (firmware, clock, save).
+    pub config: Config,
+    /// Whether games keep their saves in `.sav` files beside them.
+    pub save_files: bool,
+    /// Where the save chip is written.
+    pub save_path: Option<PathBuf>,
     /// The debugger clients control.
     pub debugger: Debugger,
     /// The running game, if any.
     pub game: Option<Game>,
     /// Buttons clients hold.
     pub(crate) input: HeldInput,
+    /// The value search clients share, if one was started.
+    pub(crate) search: Option<Search>,
+    /// Copies of memory clients took.
+    pub(crate) snapshots: Snapshots,
 }
 
 impl Default for Machine {
@@ -52,16 +65,49 @@ impl Machine {
     /// A console without a game, not paused.
     #[must_use]
     pub fn new() -> Self {
-        Self { nds: Nds::new(), debugger: Debugger::new(), game: None, input: HeldInput::default() }
+        Self {
+            nds: Nds::new(),
+            config: Config::default(),
+            save_files: false,
+            save_path: None,
+            debugger: Debugger::new(),
+            game: None,
+            input: HeldInput::default(),
+            search: None,
+            snapshots: Snapshots::default(),
+        }
     }
 
     /// Direct-boots `rom` (loaded from `path`) on a fresh console.
-    /// Breakpoints stay.
+    /// Breakpoints stay. With [`Machine::save_files`], the game's save is
+    /// `path` with the extension `.sav`, read if it exists.
     pub fn boot(&mut self, rom: Rom, path: PathBuf) {
-        self.nds = Nds::new();
+        if self.save_files {
+            let save_path = path.with_extension("sav");
+            self.config.save = std::fs::read(&save_path).ok();
+            self.save_path = Some(save_path);
+        }
+        self.start(rom, path);
+    }
+
+    fn start(&mut self, rom: Rom, path: PathBuf) {
+        self.nds = Nds::with_config(&self.config);
         self.nds.direct_boot(&rom);
         self.game = Some(Game { rom, path });
         self.debugger.console_reset(&self.nds);
+    }
+
+    /// Writes the save chip to [`Machine::save_path`] if it changed since
+    /// it was last written. Returns whether it wrote.
+    pub fn flush_save(&mut self) -> std::io::Result<bool> {
+        let backup = &mut self.nds.hw.slot.backup;
+        let Some(path) = &self.save_path else { return Ok(false) };
+        if !backup.dirty {
+            return Ok(false);
+        }
+        std::fs::write(path, backup.data())?;
+        backup.dirty = false;
+        Ok(true)
     }
 
     /// Reads and boots the game at `path`.
@@ -73,26 +119,33 @@ impl Machine {
     }
 
     /// Powers the console off and on again: the game restarts.
+    /// The save chip is the cartridge's: it keeps its contents.
     pub fn reset(&mut self) {
         match self.game.take() {
-            Some(game) => self.boot(game.rom, game.path),
+            Some(game) => {
+                let backup = std::mem::take(&mut self.nds.hw.slot.backup);
+                self.start(game.rom, game.path);
+                self.nds.hw.slot.backup = backup;
+            }
             None => self.unload(),
         }
     }
 
     /// Removes the game: a console with no cartridge.
     pub fn unload(&mut self) {
-        self.nds = Nds::new();
+        self.nds = Nds::with_config(&self.config);
         self.game = None;
         self.debugger.console_reset(&self.nds);
     }
 }
 
-/// Buttons held by clients (`Input.Set`).
+/// Buttons and the pen held by clients (`Input.Set`).
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct HeldInput {
     /// Pressed buttons ([`nds_system::keys`]).
     pub(crate) buttons: u32,
+    /// Where the pen touches the bottom screen.
+    pub(crate) pen: Option<(u8, u8)>,
     /// Frames left to hold them (0: until changed).
     pub(crate) frames: u32,
 }
@@ -104,6 +157,7 @@ impl HeldInput {
             self.frames -= 1;
             if self.frames == 0 {
                 self.buttons = 0;
+                self.pen = None;
             }
         }
     }
@@ -120,12 +174,20 @@ pub(crate) struct Frames {
     pub(crate) screens: [Vec<u32>; 2],
 }
 
+/// One frame's sound: interleaved left/right 16-bit samples.
+pub(crate) struct Audio {
+    pub(crate) frame: u64,
+    pub(crate) samples: Vec<i16>,
+}
+
 /// State shared by the handlers and the emulation thread.
 pub(crate) struct Shared {
     pub(crate) events: broadcast::Sender<event::Kind>,
     pub(crate) frames: watch::Sender<Option<Arc<Frames>>>,
     /// Open `Frames` streams; frames are only captured while there are some.
     pub(crate) frame_subscribers: AtomicUsize,
+    /// Each frame's sound, while an `Audio` stream is open.
+    pub(crate) audio: broadcast::Sender<Arc<Audio>>,
     /// Frames completed, as of the last time the emulation thread said.
     pub(crate) frame: AtomicU64,
     /// Increases whenever `Describe` would answer differently.
@@ -138,6 +200,7 @@ impl Shared {
             events: broadcast::channel(4096).0,
             frames: watch::channel(None).0,
             frame_subscribers: AtomicUsize::new(0),
+            audio: broadcast::channel(64).0,
             frame: AtomicU64::new(0),
             revision: AtomicU64::new(1),
         }
@@ -195,12 +258,12 @@ mod tests {
 
     #[test]
     fn timed_holds_release() {
-        let mut held = HeldInput { buttons: 1, frames: 2 };
+        let mut held = HeldInput { buttons: 1, pen: None, frames: 2 };
         held.frame_done();
         assert_eq!(held.buttons, 1);
         held.frame_done();
         assert_eq!(held.buttons, 0);
-        let mut forever = HeldInput { buttons: 1, frames: 0 };
+        let mut forever = HeldInput { buttons: 1, pen: None, frames: 0 };
         forever.frame_done();
         assert_eq!(forever.buttons, 1);
     }

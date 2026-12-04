@@ -18,6 +18,8 @@ hardware.
 | Disassembler | ARM and Thumb, per core, in unified syntax (checked against llvm-mc) |
 | System | Both memory maps, scheduler, IRQ, timers, DMA, IPC, maths, keypad, LCD timing, cartridge reads, direct boot, HLE BIOS |
 | 2D video | VRAM banking; both engines: every BG mode, sprites, windows, blending, master brightness |
+| Sound | 16 channels (PCM8/16, IMA-ADPCM, PSG, noise), mixer, capture; `nds run --wav`, streamed by the debug server |
+| 3D video | Geometry engine (matrices, lighting, clipping, tests, GXFIFO and its DMA) and a software renderer (every texture format, blending modes, translucency, edge marking, fog) on engine A's BG0 |
 | Everything else | Planned |
 
 ## Building
@@ -56,7 +58,8 @@ screens and the buttons. See
 `nds mcp --port-file port.json` (or `--attach <port>`) serves the same
 debugger as Model Context Protocol tools over stdio, so an AI assistant can
 pause, step, set breakpoints and watchpoints, read memory and registers,
-disassemble, take screenshots and press buttons on that game.
+disassemble, search memory, take screenshots, press buttons and touch the
+screen on that game.
 
 ## Legal
 

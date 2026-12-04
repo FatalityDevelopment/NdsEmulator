@@ -155,6 +155,13 @@ impl Server {
         }
         let frame = machine.nds.frames();
         self.shared.frame.store(frame, Ordering::Relaxed);
+        // The sound is taken every frame, so a stream opened later starts
+        // with fresh samples.
+        let mut samples = Vec::new();
+        machine.nds.take_audio(&mut samples);
+        if self.shared.audio.receiver_count() > 0 && !samples.is_empty() {
+            let _ = self.shared.audio.send(Arc::new(crate::host::Audio { frame, samples }));
+        }
         if self.published_frame == Some(frame)
             || self.shared.frame_subscribers.load(Ordering::Relaxed) == 0
         {

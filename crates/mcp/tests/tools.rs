@@ -99,6 +99,19 @@ async fn tools_drive_the_emulator() {
     let id = list.split_whitespace().next().unwrap().to_string();
     call(&client, "nds_remove_breakpoint", json!({ "id": id.parse::<u64>().unwrap() })).await;
 
+    let (stack, error) = call(&client, "nds_call_stack", json!({})).await;
+    assert!(!error && stack.starts_with("#0 pc ffff0018"), "{stack}");
+    let (text, error) = call(
+        &client,
+        "nds_set_breakpoint",
+        json!({ "address": "0x02000000", "condition": "r0 == 1 && u8[main-ram:0] < 2" }),
+    )
+    .await;
+    assert!(!error && text.contains("if r0 == 1"), "{text}");
+    let (text, error) =
+        call(&client, "nds_set_breakpoint", json!({ "address": "0", "condition": "r0 ==" })).await;
+    assert!(error && text.contains("InvalidArgument"), "{text}");
+
     let (step, _) = call(&client, "nds_step", json!({ "count": 2 })).await;
     assert!(step.starts_with("arm9 stepped"), "{step}");
 
@@ -149,7 +162,7 @@ async fn screenshots_input_and_readonly() {
     let names: Vec<String> =
         client.list_all_tools().await.unwrap().into_iter().map(|t| t.name.into_owned()).collect();
     assert!(names.iter().any(|n| n == "nds_read_memory"));
-    for name in ["nds_write_memory", "nds_set_register", "nds_press"] {
+    for name in ["nds_write_memory", "nds_set_register", "nds_press", "nds_touch"] {
         assert!(!names.iter().any(|n| n == name), "{name} left out");
     }
 
@@ -171,6 +184,10 @@ async fn screenshots_input_and_readonly() {
     assert!(!error && text == "holding A+start for 6 frames", "{text}");
     let (text, error) = call(&writer, "nds_press", json!({ "buttons": ["cross"] })).await;
     assert!(error && text.contains("cross"), "{text}");
+    let (text, error) = call(&writer, "nds_touch", json!({ "x": 100, "y": 50, "frames": 2 })).await;
+    assert!(!error && text == "touching (100, 50) for 2 frames", "{text}");
+    let (text, error) = call(&writer, "nds_touch", json!({ "x": 100, "y": 192 })).await;
+    assert!(error && text.contains("off the"), "{text}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -178,4 +195,62 @@ async fn a_missing_server_is_explained() {
     let client = client("127.0.0.1:1", true).await;
     let (text, error) = call(&client, "nds_status", json!({})).await;
     assert!(error && text.contains("--debug-server 127.0.0.1:1"), "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn searches_and_snapshots() {
+    let emulator = Emulator::start();
+    let client = client(&emulator.addr, false).await;
+    let (_, error) = call(&client, "nds_pause", json!({})).await;
+    assert!(!error);
+    let write = |hex: &'static str| {
+        let client = &client;
+        async move {
+            let args = json!({ "address": "0x023F0040", "hex": hex });
+            let (text, error) = call(client, "nds_write_memory", args).await;
+            assert!(!error, "{text}");
+        }
+    };
+    // A pointer to the value, one word in front of it.
+    let (_, error) =
+        call(&client, "nds_write_memory", json!({ "address": "0x023F0010", "hex": "3c 00 3f 02" }))
+            .await;
+    assert!(!error);
+    write("e8 03 00 00").await; // 1000
+
+    let range = json!({
+        "address": "0x3F0000", "length": "0x100", "type": "u32", "value": "1000"
+    });
+    let (text, error) = call(&client, "nds_search_start", range).await;
+    assert!(!error && text == "1 results after 1 scans", "{text}");
+    write("d0 07 00 00").await; // 2000
+    let next = json!({ "comparison": "increased_by", "value": "1000" });
+    let (text, error) = call(&client, "nds_search_next", next).await;
+    assert!(!error && text == "1 results after 2 scans", "{text}");
+    let (text, error) = call(&client, "nds_search_results", json!({})).await;
+    assert!(!error && text.starts_with("003f0040: 000007d0 (was 000007d0)"), "{text}");
+    let next = json!({ "comparison": "less", "value": "5" });
+    let (text, _) = call(&client, "nds_search_next", next).await;
+    assert_eq!(text, "0 results after 3 scans");
+    let (text, _) = call(&client, "nds_search_undo", json!({})).await;
+    assert_eq!(text, "1 results after 2 scans");
+    let (text, error) = call(&client, "nds_search_start", json!({ "type": "u24" })).await;
+    assert!(error && text.contains("u24"), "{text}");
+
+    let pointers = json!({ "address": "0x023F0040", "max_depth": 1, "max_offset": "8" });
+    let (text, error) = call(&client, "nds_find_pointers", pointers).await;
+    assert!(!error && text.lines().any(|l| l == "[023f0010] + 0x4"), "{text}");
+
+    let shot = json!({ "name": "before", "address": "0x3F0000", "length": "0x100" });
+    let (text, error) = call(&client, "nds_snapshot", shot).await;
+    assert!(!error && text.starts_with("snapshot 1 (256 bytes"), "{text}");
+    write("d1 07 00 00").await;
+    let (text, error) = call(&client, "nds_snapshot_diff", json!({ "from": "1" })).await;
+    assert!(!error && text.starts_with("main-ram:003f0040+1: d0 -> d1"), "{text}");
+    let (text, _) = call(&client, "nds_snapshots", json!({})).await;
+    assert!(text.starts_with("1 \"before\": 256 bytes"), "{text}");
+    let (text, error) = call(&client, "nds_drop_snapshot", json!({ "id": "1" })).await;
+    assert!(!error && text == "dropped snapshot 1", "{text}");
+    let (text, _) = call(&client, "nds_snapshots", json!({})).await;
+    assert_eq!(text, "no snapshots");
 }
