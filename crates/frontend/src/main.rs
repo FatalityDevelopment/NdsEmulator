@@ -29,6 +29,7 @@ fn main() -> ExitCode {
         Command::Run { rom, frames, screenshot, debug_server, port_file } => {
             run(&rom, frames, screenshot.as_deref(), debug_server, port_file.as_deref())
         }
+        Command::Mcp { attach, readonly } => debugging::mcp(&attach, readonly),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

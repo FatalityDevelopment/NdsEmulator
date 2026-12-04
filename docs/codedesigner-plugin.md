@@ -48,6 +48,16 @@ pack lists it as an emulator.
   `{"port":…,"pid":…,"protocol":"1.0","emulator":"NdsEmulator","services":["consoledbg.v1"]}`,
   which is how Studio finds the port. The `debug-server` cargo feature
   (on by default) builds it.
+- **`crates/mcp`** (`nds-mcp`) and **`nds mcp (--attach <port> | --port-file
+  f) [--readonly]`**: the debugger as MCP tools over stdio, for AI
+  assistants, as a CDP client of that server (so Studio and an assistant
+  can debug the same game together). Tools: `nds_describe`, `nds_status`,
+  `nds_pause`, `nds_resume`, `nds_step`, `nds_run_to`, `nds_frame_advance`,
+  `nds_wait_for_pause`, `nds_read_memory`, `nds_write_memory`,
+  `nds_registers`, `nds_set_register`, `nds_disassemble`,
+  `nds_set_breakpoint`, `nds_set_watchpoint`, `nds_list_breakpoints`,
+  `nds_remove_breakpoint`, `nds_screenshot` (PNG) and `nds_press`.
+  `--readonly` leaves out the three that change the game.
 
 Capabilities claimed in `Describe`: `breakpoints.exec`, `breakpoints.memory`, `breakpoints.log`,
 `execution.step-over`, `execution.run-to`, `execution.frame-advance`,
@@ -67,5 +77,5 @@ on the DS as they do on the PS2.
 2. Memory watches, scans and snapshots (`Search`, `Snapshots`), cheats.
 3. `Storage` for the cartridge's save memory once backup memory is
    emulated; touch input once the SPI bus is.
-4. The assembler (`Code.Assemble`) and `crates/mcp` (`nds mcp`), a CDP
-   client, so an assistant can drive the debugger too.
+4. The assembler (`Code.Assemble`); MCP over HTTP on the debug server's
+   port, as Ps2Emulator serves it.
