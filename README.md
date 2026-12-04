@@ -34,6 +34,8 @@ cargo test --workspace
 nds info <game.nds> [--files]    # print the cartridge header (and NitroFS files)
 nds disasm <game.nds> [--arm7] [--thumb] [--count N]
                                  # disassemble a CPU binary from its entry point
+nds run <game.nds> [--frames N]  # direct-boot and run N frames headless, then
+                                 # print both CPUs' registers
 ```
 
 (`cargo run --release -p nds -- <args>` during development.)

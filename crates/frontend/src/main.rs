@@ -7,6 +7,7 @@ use std::process::ExitCode;
 use args::Command;
 use nds_arm::{Model, disassemble_arm, disassemble_thumb};
 use nds_cart::{Region, Rom};
+use nds_system::Nds;
 
 fn main() -> ExitCode {
     let command = match args::parse(std::env::args().skip(1)) {
@@ -23,6 +24,7 @@ fn main() -> ExitCode {
         }
         Command::Info { rom, files } => info(&rom, files),
         Command::Disasm { rom, arm7, thumb, count } => disasm(&rom, arm7, thumb, count),
+        Command::Run { rom, frames } => run(&rom, frames),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -31,6 +33,35 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `nds run`: direct-boots the game, runs `frames` frames and prints
+/// where both CPUs are and how fast the emulation went.
+fn run(path: &str, frames: u64) -> Result<(), String> {
+    let data = std::fs::read(path).map_err(|e| format!("reading {path}: {e}"))?;
+    let rom = Rom::new(data).map_err(|e| format!("{path}: {e}"))?;
+    let mut nds = Nds::new();
+    nds.direct_boot(&rom);
+    let start = std::time::Instant::now();
+    for _ in 0..frames {
+        nds.run_frame();
+    }
+    let elapsed = start.elapsed().as_secs_f64();
+    println!(
+        "Ran {frames} frames in {elapsed:.2} s ({:.1} fps)",
+        frames as f64 / elapsed.max(1e-9)
+    );
+    for (name, cpu) in [("ARM9", &nds.arm9), ("ARM7", &nds.arm7)] {
+        let state = if cpu.is_halted() { "halted" } else { "running" };
+        let cpsr = cpu.cpsr();
+        println!("{name}  pc {:08X}  cpsr {:08X}  {state}", cpu.pc(), cpsr.0);
+        for row in 0..4 {
+            let regs: Vec<String> =
+                (row * 4..row * 4 + 4).map(|i| format!("r{i:<2} {:08X}", cpu.reg(i))).collect();
+            println!("      {}", regs.join("  "));
+        }
+    }
+    Ok(())
 }
 
 /// `nds info`: prints the cartridge header and, with `--files`, NitroFS.
