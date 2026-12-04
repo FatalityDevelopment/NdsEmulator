@@ -32,7 +32,8 @@ Write the word in the test with the assembly as a trailing comment:
 | `common/mod.rs` | `TestBus` (flat little-endian RAM), `setup`, `run` |
 | `data_processing.rs` | ALU ops, shifter operands and carry-out, flags, PC as operand/destination |
 | `branch.rs` | B/BL/BX/BLX, conditions |
-| `load_store.rs` | LDR/STR/LDRB/LDRH/LDRSB/LDRSH, writeback, misaligned access |
+| `multiply.rs` | MUL/MLA, long multiplies, DSP multiplies, QADD family, CLZ |
+| `load_store.rs` | LDR/STR/LDRB/LDRH/LDRSB/LDRSH, LDRD/STRD, SWP, LDM/STM, writeback, misaligned access |
 
 Each integration test file starts with `mod common;` and `use common::*;`.
 
@@ -42,7 +43,10 @@ Each integration test file starts with `mod common;` and `use common::*;`.
   `bus.set_word(a, v)`.
 - `setup(model, &program)` — loads words at `PROGRAM_BASE` (`0x1000`),
   puts the core in System mode, ARM state, at the first word.
-- `run(model, &program, steps)` — `setup` + `steps` instructions.
+- `run_with(model, &program, steps, |cpu, bus| ..)` — `setup`, preset state,
+  then `steps` instructions.
+- `exec(op, &[(reg, value)])` — one ARM9 instruction with preset registers;
+  `exec_on(model, ..)` for either core.
 - `DATA_BASE` (`0x8000`) — free memory for load/store tests.
 
 ## Writing a test
@@ -50,10 +54,7 @@ Each integration test file starts with `mod common;` and `use common::*;`.
 ```rust
 #[test]
 fn adds_sets_carry_and_zero() {
-    let (cpu, _) = run_with(Model::Arm9, &[0xe090_0001], 1, |cpu| { // adds r0, r0, r1
-        cpu.set_reg(0, 0xffff_ffff);
-        cpu.set_reg(1, 1);
-    });
+    let cpu = exec(0xe090_0001, &[(0, 0xFFFF_FFFF), (1, 1)]); // adds r0, r0, r1
     assert_eq!(cpu.reg(0), 0);
     assert!(cpu.cpsr().z() && cpu.cpsr().c());
 }

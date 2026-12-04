@@ -1,0 +1,79 @@
+---
+name: arm-interpreter
+description: How to add, fix or review ARM and Thumb instructions in crates/arm (ARM9 ARMv5TE and ARM7 ARMv4T) — decode, the PC and register-write rules, flags, exceptions, model differences, tests from llvm-mc. Use for any change under crates/arm/src.
+---
+
+# Working on the ARM interpreter
+
+## Where things live
+
+| File | Contents |
+|---|---|
+| `crates/arm/src/cpu.rs` | `Arm` state, `Model`, mode banking, `step`, `raise` (exception entry), `branch`/`branch_exchange`/`write_result` |
+| `crates/arm/src/psr.rs` | `Psr` flags, `Mode`, the condition table |
+| `crates/arm/src/bus.rs` | the `Bus` trait (aligned accesses only) |
+| `crates/arm/src/arm/mod.rs` | ARM-state decode: groups by bits 27–25, the miscellaneous encodings, coprocessors, unconditional (cond = 0xF) space |
+| `arm/alu.rs` | barrel shifter, data processing, MRS/MSR |
+| `arm/multiply.rs` | MUL/MLA, long multiplies, DSP multiplies, QADD family, CLZ |
+| `arm/transfer.rs` | LDR/STR(B), halfword/signed, LDRD/STRD, SWP, LDM/STM |
+| `thumb/` (next) | Thumb decode and handlers, reusing the ALU helpers |
+
+## Execution model
+
+- `r[15]` = next instruction between steps; during execution it reads as the
+  instruction's address + 8 (ARM) / + 4 (Thumb). `step` advances to pc + 4
+  unless a handler branched.
+- Register-specified shifts read R15 as + 12; stored R15 (STR, STM) is + 12.
+- Any write to R15 goes through `branch` (keeps state), `branch_exchange`
+  (bit 0 selects Thumb) or `write_result(rd, value, interwork)`. Never assign
+  `r[15]` in a handler.
+- Interworking: BX/BLX always; LDR/LDM/POP into PC only on ARMv5
+  (`self.v5()`); data processing into PC never.
+- `S` with Rd = 15 (`MOVS pc, lr`, `SUBS pc, lr, #4`, `LDM {..pc}^`) copies
+  SPSR to CPSR — use `restore_cpsr`, which switches banks.
+
+## Model differences (check `self.v5()` / `self.model`)
+
+| Behaviour | ARM9 (v5TE) | ARM7 (v4T) |
+|---|---|---|
+| BLX, CLZ, QADD…, SMLAxy…, LDRD/STRD, PLD, BKPT | yes | undefined |
+| cond = 0xF | BLX imm / PLD / undefined | never executes |
+| Load into PC | interworks | word-aligned, state kept |
+| Misaligned LDRH | bit 0 ignored | rotated right by 8 |
+| Misaligned LDRSH | bit 0 ignored | signed byte load |
+| STM, base in list (not first) | old base | new base |
+| LDM, base in list | writeback unless base is the highest of several | loaded value, no writeback |
+| Exception vectors | `0xFFFF_0000` (CP15 V) | `0` |
+
+## Exceptions vs. errors
+
+- Guest-visible: `self.undefined(pc)`, `self.raise(Exception::X, return_address)`.
+- Not emulated yet: `return Err(self.unimplemented(pc, op, "what"))` *before
+  changing any state*; `step` restores the PC so the host can report it.
+  Never `panic!` or silently ignore an instruction.
+
+## Adding an instruction — checklist
+
+1. Find its encoding class in `arm/mod.rs` (or the Thumb decoder). Keep the
+   fixed-bit checks ordered from most to least specific.
+2. Semantics: ARM ARM pseudocode → GBATEK "ARM Opcodes …" / "THUMB Opcodes …"
+   → PX86-NintendoDS (`../PX86-NintendoDS/Px86.NintendoDS.Common/Cpu/`) for
+   DS-specific quirks. Note any deliberate divergence in a doc comment.
+3. Handler: `op_<mnemonic>` in the matching module, `///` naming the
+   instruction(s) and their flag behaviour.
+4. Tests (see `emulator-testing`): encode with
+   `llvm-mc -triple=armv5te -show-encoding` (`thumbv5te`, `armv4t`), cover
+   the normal case and every edge case, on both models where they differ.
+5. Disassembler: add the mnemonic once `disasm` exists, with a test.
+6. `cargo fmt && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`.
+7. Hot path? Measure (see `performance`).
+
+## Known gaps (good next tasks)
+
+- Thumb state (`step` reports `Unimplemented("Thumb state")`).
+- CP15 (MRC/MCR to p15 on the ARM9 report `Unimplemented`): control
+  register, TCM regions, protection unit registers, wait-for-interrupt.
+- Cycle timing: one cycle per instruction for now; needs waitstates from the
+  bus and the internal cycles of multiplies, loads and branches.
+- Disassembler and assembler (for the debugger and Code Designer Studio).
+- Data/prefetch aborts from the protection unit (the DS games rarely rely on them).
