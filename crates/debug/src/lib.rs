@@ -21,6 +21,6 @@ pub mod space;
 
 pub use cpu::Cpu;
 pub use debugger::{
-    Action, Breakpoint, DebugError, Debugger, Event, MAX_FRAME_ADVANCE, Pause, StopReason,
-    emulated_ns,
+    Action, Breakpoint, DebugError, Debugger, Event, Kind, MAX_FRAME_ADVANCE, Pause, StopReason,
+    WatchHit, emulated_ns,
 };

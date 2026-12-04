@@ -11,8 +11,12 @@
 //! A debugger runs slices through [`Nds::run_slice_probed`]: a [`Probe`]
 //! sees each instruction before it runs and can stop there. A stopped
 //! slice is finished by the next call, so stopping changes no timing.
+//! While the probe is [watching](Probe::watching), the instruction's bus
+//! accesses (not its opcode fetch) are reported to it, and it can stop the
+//! console after the instruction. Accesses the HLE BIOS and DMA make are
+//! not reported.
 
-use nds_arm::{Arm, Mode, Model};
+use nds_arm::{Arm, Bus, Mode, Model};
 
 use crate::{
     bus::{ARM7, ARM9, Arm7Bus, Arm9Bus, Hardware},
@@ -32,6 +36,105 @@ pub trait Probe {
     /// at `arm.pc()` (or takes an IRQ there). Returning true stops the
     /// console before it; the instruction runs when the console next runs.
     fn stop(&mut self, cpu: usize, arm: &Arm) -> bool;
+
+    /// Whether the next instruction's memory accesses go to
+    /// [`Probe::access`] (they then go through a slower bus).
+    fn watching(&self) -> bool {
+        false
+    }
+
+    /// A memory access by the instruction at `pc` of CPU `cpu`, while
+    /// [watching](Probe::watching).
+    fn access(&mut self, _cpu: usize, _pc: u32, _access: Access) {}
+
+    /// Called after a watched instruction ran. Returning true stops the
+    /// console after it, before the next instruction.
+    fn stop_after(&mut self, _cpu: usize, _arm: &Arm) -> bool {
+        false
+    }
+}
+
+/// A memory access an instruction made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Access {
+    /// The (aligned) address.
+    pub address: u32,
+    /// 1, 2 or 4 bytes.
+    pub size: u8,
+    /// A write (else a read).
+    pub write: bool,
+    /// The value written or read.
+    pub value: u32,
+}
+
+/// A bus that reports each access to a probe, except the opcode fetch
+/// (the first access of the step, at the PC).
+struct Watched<'p, B, P> {
+    bus: B,
+    probe: &'p mut P,
+    cpu: usize,
+    pc: u32,
+    /// The fetch still to come: its address and size.
+    fetch: Option<(u32, u8)>,
+}
+
+impl<B: Bus, P: Probe> Watched<'_, B, P> {
+    fn report(&mut self, address: u32, size: u8, write: bool, value: u32) {
+        if let Some(fetch) = self.fetch.take()
+            && !write
+            && fetch == (address, size)
+        {
+            return;
+        }
+        self.probe.access(self.cpu, self.pc, Access { address, size, write, value });
+    }
+}
+
+impl<B: Bus, P: Probe> Bus for Watched<'_, B, P> {
+    fn read8(&mut self, addr: u32) -> u8 {
+        let value = self.bus.read8(addr);
+        self.report(addr, 1, false, value.into());
+        value
+    }
+    fn read16(&mut self, addr: u32) -> u16 {
+        let value = self.bus.read16(addr);
+        self.report(addr, 2, false, value.into());
+        value
+    }
+    fn read32(&mut self, addr: u32) -> u32 {
+        let value = self.bus.read32(addr);
+        self.report(addr, 4, false, value);
+        value
+    }
+    fn write8(&mut self, addr: u32, value: u8) {
+        self.report(addr, 1, true, value.into());
+        self.bus.write8(addr, value);
+    }
+    fn write16(&mut self, addr: u32, value: u16) {
+        self.report(addr, 2, true, value.into());
+        self.bus.write16(addr, value);
+    }
+    fn write32(&mut self, addr: u32, value: u32) {
+        self.report(addr, 4, true, value);
+        self.bus.write32(addr, value);
+    }
+    fn tcm_changed(&mut self, cp15: &nds_arm::Cp15) {
+        self.bus.tcm_changed(cp15);
+    }
+}
+
+/// One instruction with every data access reported to `probe`. Kept out
+/// of line, so the plain loop compiles as if watching did not exist.
+#[cold]
+#[inline(never)]
+fn step_watched<B: Bus, P: Probe>(arm: &mut Arm, bus: B, probe: &mut P, cpu: usize) {
+    let (pc, fetch) = (arm.pc(), fetch(arm));
+    arm.step(&mut Watched { bus, probe, cpu, pc, fetch: Some(fetch) });
+}
+
+/// Where the opcode fetch of `arm`'s next instruction reads.
+fn fetch(arm: &Arm) -> (u32, u8) {
+    if arm.cpsr().thumb() { (arm.pc() & !1, 2) } else { (arm.pc() & !3, 4) }
 }
 
 /// A probe that never stops: plain [`Nds::run_slice`].
@@ -161,7 +264,12 @@ impl Nds {
                 return true;
             }
             self.hw.scheduler.set_now(self.time[ARM9]);
-            self.arm9.step(&mut Arm9Bus(&mut self.hw));
+            let watching = probe.watching();
+            if watching {
+                step_watched(&mut self.arm9, Arm9Bus(&mut self.hw), probe, ARM9);
+            } else {
+                self.arm9.step(&mut Arm9Bus(&mut self.hw));
+            }
             self.time[ARM9] += 1;
             if self.arm9.pc() == self.arm9.vector_base() + SWI_VECTOR && in_supervisor(&self.arm9) {
                 let outcome = self.hle[ARM9].swi(&mut self.arm9, &mut Arm9Bus(&mut self.hw));
@@ -169,6 +277,9 @@ impl Nds {
                 if outcome.halt {
                     self.arm9.halt();
                 }
+            }
+            if watching && probe.stop_after(ARM9, &self.arm9) {
+                return true;
             }
         }
         false
@@ -191,7 +302,12 @@ impl Nds {
                 return true;
             }
             self.hw.scheduler.set_now(self.time[ARM7]);
-            self.arm7.step(&mut Arm7Bus(&mut self.hw));
+            let watching = probe.watching();
+            if watching {
+                step_watched(&mut self.arm7, Arm7Bus(&mut self.hw), probe, ARM7);
+            } else {
+                self.arm7.step(&mut Arm7Bus(&mut self.hw));
+            }
             self.time[ARM7] += 2;
             if self.arm7.pc() == SWI_VECTOR && in_supervisor(&self.arm7) {
                 let outcome = self.hle[ARM7].swi(&mut self.arm7, &mut Arm7Bus(&mut self.hw));
@@ -203,6 +319,9 @@ impl Nds {
             if self.hw.halt7 {
                 self.hw.halt7 = false;
                 self.arm7.halt();
+            }
+            if watching && probe.stop_after(ARM7, &self.arm7) {
+                return true;
             }
         }
         false

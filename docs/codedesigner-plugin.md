@@ -18,6 +18,10 @@ pack lists it as an emulator.
     keeps pace), run to an address, frame advance.
   - Execution breakpoints per CPU, pausing or logging, with hit targets
     and temporary breakpoints.
+  - Watchpoints: read, write or any access to a range, on one CPU or
+    either, pausing after the instruction or logging (`{pc}`, `{address}`,
+    `{value}`, `{size}`). Main RAM's mirrors count as one address. The
+    CPUs' own accesses are seen; DMA and the HLE BIOS's are not.
   - Memory spaces: `arm9` and `arm7` (each CPU's bus), `main-ram`,
     `shared-wram`, `arm7-wram`, `itcm`, `dtcm`, `vram` (banks A–I),
     `palette`, `oam`, `bios9`, `bios7`, `cart-rom`. Reads can peek (the
@@ -28,7 +32,9 @@ pack lists it as an emulator.
   It costs nothing while nothing is armed: the console then runs its
   plain loop. Armed, slices go through a probe that checks each
   instruction (`Nds::run_slice_probed`); a stop leaves the slice to be
-  finished later, so debugging changes no timing.
+  finished later, so debugging changes no timing. With watchpoints set,
+  each CPU's bus is wrapped so its accesses (not its opcode fetches)
+  reach the probe.
 - **`crates/debug-server`** (`nds-debug-server`): CDP over tonic/prost
   (protox compiles `proto/consoledbg/v1`, a copy of the
   console-debug-protocol repository's files, so no `protoc` is needed).
@@ -43,7 +49,7 @@ pack lists it as an emulator.
   which is how Studio finds the port. The `debug-server` cargo feature
   (on by default) builds it.
 
-Capabilities claimed in `Describe`: `breakpoints.exec`, `breakpoints.log`,
+Capabilities claimed in `Describe`: `breakpoints.exec`, `breakpoints.memory`, `breakpoints.log`,
 `execution.step-over`, `execution.run-to`, `execution.frame-advance`,
 `execution.reset`, `memory.peek`, `code.disassemble`, `input.inject`,
 `media.frames.png`. Methods for what is missing answer UNIMPLEMENTED.
@@ -57,11 +63,9 @@ on the DS as they do on the PS2.
 
 ## Next
 
-1. Watchpoints (read/write/access) and breakpoint conditions: a bus hook
-   on the probed path, as Ps2Emulator's.
-2. Step out, call stacks.
-3. Memory watches, scans and snapshots (`Search`, `Snapshots`), cheats.
-4. `Storage` for the cartridge's save memory once backup memory is
+1. Breakpoint conditions, step out, call stacks.
+2. Memory watches, scans and snapshots (`Search`, `Snapshots`), cheats.
+3. `Storage` for the cartridge's save memory once backup memory is
    emulated; touch input once the SPI bus is.
-5. The assembler (`Code.Assemble`) and `crates/mcp` (`nds mcp`), a CDP
+4. The assembler (`Code.Assemble`) and `crates/mcp` (`nds mcp`), a CDP
    client, so an assistant can drive the debugger too.
