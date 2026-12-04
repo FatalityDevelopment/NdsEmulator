@@ -29,14 +29,17 @@ performance is a first-class requirement, not a later phase.
   an `#[inline(never)]` slow path for everything else; new devices only
   touch the slow path.
 - Keep memories power-of-two sized so masks replace bounds checks and
-  mirroring is free.
+  mirroring is free. Load a word with one slice (`mem[o..o + 4]`), not
+  four indexed bytes: that is four bounds checks.
 - Logging of unknown I/O goes through a `#[cold]` function.
 - Per-instruction device work is forbidden: devices are driven by the
   scheduler and evaluated lazily (timers compute their counter from the
-  scheduler time when read). The step loop checks one deadline and one
-  "interrupt pending" flag.
-- Decode with `match` on integers or a const table; the condition check
-  comes first and is a table lookup on `(cond, NZCV)`.
+  scheduler time when read). The CPUs run in batches (`Arm::run`) that
+  end at the slice's end or after an I/O access, a halt or an exception;
+  between instructions the loop checks only those and the IRQ line.
+- Decode goes through the tables in `crates/arm/src/table.rs`; the
+  condition check comes first (AL skips it) and is a table lookup on
+  `(cond, NZCV)`.
 - Don't trade away readability for unmeasured gains. Every "optimization"
   needs numbers.
 

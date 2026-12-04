@@ -49,7 +49,16 @@ fn low(op: u32, shift: u32) -> u32 {
 
 impl Arm {
     /// Executes one Thumb instruction. `pc` is its address; `r[15]` is pc + 4.
+    #[inline(always)]
     pub(crate) fn execute_thumb<B: Bus>(&mut self, bus: &mut B, op: u32, pc: u32) {
+        crate::table::thumb::<B>(op)(self, bus, op, pc);
+    }
+
+    /// Runs a Thumb instruction. The table's entries call it with their
+    /// index bits constant, which folds this decode and the translated ARM
+    /// encoding's.
+    #[inline(always)]
+    pub(crate) fn decode_thumb<B: Bus>(&mut self, bus: &mut B, op: u32, pc: u32) {
         let (rd, rs) = (low(op, 0), low(op, 3));
         match op >> 11 {
             // Format 2: ADDS/SUBS Rd, Rs, Rn / #imm3.
@@ -161,11 +170,13 @@ impl Arm {
     }
 
     /// Runs a translated ARM data-processing or multiply encoding.
+    #[inline(always)]
     fn data_processing_op(&mut self, arm: u32) {
         self.data_processing(arm, arm & (1 << 25) != 0);
     }
 
     /// Format 4: the 16 two-register ALU operations, all setting flags.
+    #[inline(always)]
     fn thumb_alu(&mut self, op: u32) {
         let (rd, rs) = (low(op, 0), low(op, 3));
         // `Rd := Rd <op> Rs` as an ARM data-processing instruction.
@@ -189,6 +200,7 @@ impl Arm {
     }
 
     /// Format 5: ADD/CMP/MOV with a high register, and BX/BLX.
+    #[inline(always)]
     fn thumb_hi_register(&mut self, op: u32, pc: u32) {
         let rd = low(op, 0) | (op >> 4) & 8;
         let rs = (op >> 3) & 0xF;
@@ -211,6 +223,7 @@ impl Arm {
     }
 
     /// Bits 15–12 = `1011`: ADD SP, PUSH, POP and (ARMv5) BKPT.
+    #[inline(always)]
     fn thumb_misc<B: Bus>(&mut self, bus: &mut B, op: u32, pc: u32) {
         let list = op & 0xFF;
         match (op >> 8) & 0xF {

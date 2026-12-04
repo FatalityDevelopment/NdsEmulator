@@ -78,6 +78,9 @@ cargo run --release -p nds -- disasm game.nds [--arm7] [--thumb] [--count N]
 cargo run --release -p nds -- run game.nds [--frames N] [--screenshot out.png] [--wav out.wav] [--firmware fw.bin] [--time T] [--save-type T]
 cargo run --release -p nds -- run game.nds --debug-server 0 --port-file port.json
 cargo run --release -p nds -- mcp --port-file port.json   # MCP tools on that game
+cargo run --release -p nds -- bench [--frames N]           # CPU speed in MIPS
+scripts/bench-ab.sh --icount         # deterministic A/B vs HEAD — the hot-path gate
+scripts/bench-ab.sh                  # wall-clock A/B (±15% layout noise)
 scripts/disasm-roundtrip.py arm 9    # disassembler vs llvm-mc (arm|thumb, 7|9)
 tools/testroms/build.sh              # rebuild tests/roms/*.nds (clang, ld.lld, llvm-objcopy, python3)
 ```
