@@ -24,12 +24,20 @@ const TABLE: [u16; 256] = {
 /// The DS CRC16 of `data`, starting from 0xFFFF as the cartridge header does.
 #[must_use]
 pub fn crc16(data: &[u8]) -> u16 {
-    data.iter().fold(0xFFFF, |crc, &b| (crc >> 8) ^ TABLE[usize::from((crc as u8) ^ b)])
+    crc16_with(0xFFFF, data)
+}
+
+/// The DS CRC16 of `data` from the starting value `initial`, as the BIOS's
+/// GetCRC16 computes it (it works on halfwords, which gives the same result
+/// as going byte by byte in little-endian order).
+#[must_use]
+pub fn crc16_with(initial: u16, data: &[u8]) -> u16 {
+    data.iter().fold(initial, |crc, &b| (crc >> 8) ^ TABLE[usize::from((crc as u8) ^ b)])
 }
 
 #[cfg(test)]
 mod tests {
-    use super::crc16;
+    use super::{crc16, crc16_with};
 
     #[test]
     fn matches_the_crc16_modbus_check_value() {
@@ -39,5 +47,6 @@ mod tests {
     #[test]
     fn empty_input_is_the_initial_value() {
         assert_eq!(crc16(&[]), 0xFFFF);
+        assert_eq!(crc16_with(0x1234, &[]), 0x1234);
     }
 }

@@ -7,11 +7,12 @@ for the full plan; ✱ = exists today):
   (ARM946E-S, ARMv5TE, and ARM7TDMI, ARMv4T), CP15 and the disassembler.
 - `crates/cart` ✱ — `nds-cart`: the `.nds` image (header, CRC16, NitroFS),
   later the cartridge protocol, KEY1 and backup memory (EEPROM/FLASH/FRAM).
-- `crates/system` — memory maps of both CPUs, the scheduler, IRQ, timers,
-  DMA, IPC, maths, keypad, SPI (firmware, touch, power), RTC, HLE BIOS and
-  direct boot.
-- `crates/video` — LCD timing, VRAM banking, the two 2D engines and the 3D
-  engine. `crates/spu` — sound. `crates/wifi` — the wireless hardware.
+- `crates/system` ✱ — `nds-system`: the console (`Nds`): memory maps of
+  both CPUs, the scheduler, IRQ, timers, DMA, IPC, maths, keypad, LCD
+  timing, VRAM banking, the cartridge slot, HLE BIOS and direct boot; later
+  SPI (firmware, touch, power) and the RTC.
+- `crates/video` — the two 2D engines and the 3D engine. `crates/spu` —
+  sound. `crates/wifi` — the wireless hardware.
 - `crates/debug` — the debugger engine for remote debuggers;
   `crates/debug-server` — its opt-in gRPC server (`proto/ndsdebug.proto`),
   which Code Designer Studio's DS plugin talks to; `crates/mcp` — the

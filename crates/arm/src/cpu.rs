@@ -215,6 +215,13 @@ impl Arm {
         self.halted = true;
     }
 
+    /// Ends a halt. The system calls it when an enabled interrupt is
+    /// requested (IE AND IF), which wakes the CPU even with IME or CPSR.I
+    /// keeping the IRQ itself from being taken.
+    pub fn wake(&mut self) {
+        self.halted = false;
+    }
+
     /// Whether the CPU waits for an interrupt. `step` does nothing while it
     /// does; the system skips the time to its next event.
     #[must_use]
