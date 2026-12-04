@@ -62,6 +62,32 @@ fn systest() {
     assert_eq!(result7(&mut nds, 1), 0x1234);
 }
 
+#[test]
+fn spitest() {
+    // The ARM7 reads the MAC from the firmware, waits for the pen, turns
+    // the touch screen's readings into pixels with the user settings'
+    // calibration, reads the power manager, takes an SPI IRQ and reads the
+    // date from the RTC.
+    let mut nds = boot("spitest");
+    nds.hw.rtc.set_time(1_796_391_930, 0); // 2026-12-04 13:45:30, a Friday
+    nds.run_frame();
+    nds.set_touch(Some((100, 50)));
+    for _ in 0..10 {
+        nds.run_frame();
+        if result9(&mut nds, 0) == DONE_MAGIC {
+            break;
+        }
+    }
+    assert_eq!(result7(&mut nds, 0), DONE_MAGIC);
+    assert_eq!(result7(&mut nds, 1), 0x12BF_0900, "MAC 00:09:BF:12");
+    assert_eq!(result7(&mut nds, 2), 0x5634, "MAC :34:56");
+    assert_eq!(result7(&mut nds, 3), 100 | 50 << 16, "touch at (100, 50)");
+    assert_eq!(result7(&mut nds, 4), 0x0D, "power manager control");
+    assert_eq!(result7(&mut nds, 5), 1, "SPI IRQ");
+    assert_eq!(result7(&mut nds, 6), 0x0504_1226, "26-12-04, Friday");
+    assert_eq!(result7(&mut nds, 7), 0x30_4553, "13:45:30, the hour with the PM flag");
+}
+
 /// A pixel of `screen` (0 = top) as `0xRRGGBB`.
 fn pixel(nds: &Nds, screen: usize, x: usize, y: usize) -> u32 {
     nds.screens()[screen][y * 256 + x] & 0xFF_FFFF

@@ -9,7 +9,7 @@ use args::Command;
 use nds_arm::{Model, disassemble_arm, disassemble_thumb};
 use nds_cart::{Region, Rom};
 use nds_debug::png;
-use nds_system::Nds;
+use nds_system::{Clock, Config, Nds, firmware::FIRMWARE_SIZE};
 
 fn main() -> ExitCode {
     let command = match args::parse(std::env::args().skip(1)) {
@@ -26,8 +26,10 @@ fn main() -> ExitCode {
         }
         Command::Info { rom, files } => info(&rom, files),
         Command::Disasm { rom, arm7, thumb, count } => disasm(&rom, arm7, thumb, count),
-        Command::Run { rom, frames, screenshot, debug_server, port_file } => {
-            run(&rom, frames, screenshot.as_deref(), debug_server, port_file.as_deref())
+        Command::Run { rom, frames, screenshot, debug_server, port_file, firmware, time } => {
+            let options =
+                RunOptions { frames, screenshot, debug_server, port_file, firmware, time };
+            run(&rom, &options)
         }
         Command::Mcp { attach, readonly } => debugging::mcp(&attach, readonly),
     };
@@ -44,21 +46,18 @@ fn main() -> ExitCode {
 /// can, or in real time under a debug server) and prints where both CPUs
 /// are and how fast the emulation went; optionally saves both screens as
 /// a PNG.
-fn run(
-    path: &str,
-    frames: Option<u64>,
-    screenshot: Option<&str>,
-    debug_server: Option<std::net::SocketAddr>,
-    port_file: Option<&str>,
-) -> Result<(), String> {
+fn run(path: &str, options: &RunOptions) -> Result<(), String> {
     let data = std::fs::read(path).map_err(|e| format!("reading {path}: {e}"))?;
     let rom = Rom::new(data).map_err(|e| format!("{path}: {e}"))?;
+    let config = config(options)?;
     let start = std::time::Instant::now();
-    let (nds, frames) = match debug_server {
-        Some(addr) => debugging::run(rom, path, frames, addr, port_file)?,
+    let (nds, frames) = match options.debug_server {
+        Some(addr) => {
+            debugging::run(rom, path, options.frames, addr, options.port_file.as_deref(), config)?
+        }
         None => {
-            let frames = frames.unwrap_or(60);
-            let mut nds = Nds::new();
+            let frames = options.frames.unwrap_or(60);
+            let mut nds = Nds::with_config(&config);
             nds.direct_boot(&rom);
             for _ in 0..frames {
                 nds.run_frame();
@@ -81,7 +80,7 @@ fn run(
             println!("      {}", regs.join("  "));
         }
     }
-    if let Some(out) = screenshot {
+    if let Some(out) = &options.screenshot {
         let [top, bottom] = nds.screens();
         let pixels: Vec<u32> = top.iter().chain(bottom).copied().collect();
         std::fs::write(out, png::encode(256, 384, &pixels))
@@ -89,6 +88,35 @@ fn run(
         println!("Saved {out}");
     }
     Ok(())
+}
+
+/// `nds run`'s options.
+struct RunOptions {
+    frames: Option<u64>,
+    screenshot: Option<String>,
+    debug_server: Option<std::net::SocketAddr>,
+    port_file: Option<String>,
+    firmware: Option<String>,
+    time: Option<i64>,
+}
+
+/// The console's firmware and clock from `nds run`'s options.
+fn config(options: &RunOptions) -> Result<Config, String> {
+    let firmware = match &options.firmware {
+        Some(path) => {
+            let data = std::fs::read(path).map_err(|e| format!("reading {path}: {e}"))?;
+            if data.len() != FIRMWARE_SIZE {
+                return Err(format!(
+                    "{path}: a DS firmware dump is {FIRMWARE_SIZE} bytes, not {}",
+                    data.len()
+                ));
+            }
+            Some(data)
+        }
+        None => None,
+    };
+    let clock = options.time.map_or(Clock::Host, Clock::Fixed);
+    Ok(Config { firmware, clock })
 }
 
 /// `nds info`: prints the cartridge header and, with `--files`, NitroFS.

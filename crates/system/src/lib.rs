@@ -1,6 +1,8 @@
 //! The Nintendo DS console: memory maps of both CPUs, the scheduler, the
 //! I/O devices (IRQ, timers, DMA, IPC, maths, keypad, LCD timing, VRAM
-//! banking, the cartridge slot), direct boot and the HLE BIOS.
+//! banking, the cartridge slot, the SPI bus with the firmware, touch
+//! screen and power manager, the real-time clock), direct boot and the
+//! HLE BIOS.
 //!
 //! [`Nds`] owns both [`nds_arm::Arm`] cores and the [`Hardware`]; each CPU
 //! sees the hardware through its own [`nds_arm::Bus`] ([`Arm9Bus`],
@@ -13,6 +15,7 @@ mod boot;
 mod bus;
 pub mod cart;
 pub mod dma;
+pub mod firmware;
 mod hle;
 pub mod ipc;
 pub mod irq;
@@ -20,13 +23,16 @@ pub mod lcd;
 pub mod math;
 mod memory;
 mod nds;
+pub mod rtc;
 pub mod scheduler;
 mod sound_tables;
+pub mod spi;
 pub mod timers;
 
-pub use boot::{HEADER_ADDRESS, USER_SETTINGS_ADDRESS, user_settings};
+pub use boot::{HEADER_ADDRESS, USER_SETTINGS_ADDRESS};
 pub use bus::{ARM7, ARM9, Arm7Bus, Arm9Bus, BIOS7_SIZE, BIOS9_SIZE, Hardware, MAIN_RAM_SIZE};
-pub use nds::{Access, Nds, Probe, SLICE};
+pub use firmware::user_settings;
+pub use nds::{Access, Clock, Config, Nds, Probe, SLICE};
 pub use nds_video::{self as video, vram};
 
 /// Button bits for [`Nds::set_buttons`] (1 = pressed).

@@ -25,7 +25,11 @@ typedef signed long long s64;
 #define IPCFIFOCNT     REG16(0x04000184)
 #define IPCFIFOSEND    REG32(0x04000188)
 #define IPCFIFORECV    REG32(0x04100000)
+#define EXTKEYIN       REG16(0x04000136)
+#define RTC            REG16(0x04000138)
 #define AUXSPICNT      REG16(0x040001A0)
+#define SPICNT         REG16(0x040001C0)
+#define SPIDATA        REG16(0x040001C2)
 #define ROMCTRL        REG32(0x040001A4)
 #define CARD_CMD       ((volatile u8 *)0x040001A8)
 #define CARD_DATA      REG32(0x04100010)
@@ -47,6 +51,7 @@ typedef signed long long s64;
 #define IRQ_TIMER0  (1 << 3)
 #define IRQ_DMA0    (1 << 8)
 #define IRQ_IPCSYNC (1 << 16)
+#define IRQ_SPI     (1 << 23)
 
 /* Results mailbox read by the tests in crates/system/tests/roms.rs (main RAM). */
 #define RESULT9(i)  REG32(0x02300000 + (i) * 4)

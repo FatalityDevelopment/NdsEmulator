@@ -46,6 +46,7 @@ impl Session {
     pub fn run_frame(&mut self, stop: &AtomicBool) -> bool {
         let machine = &mut self.machine;
         machine.nds.set_buttons(machine.input.buttons);
+        machine.nds.set_touch(machine.input.pen);
         let frame = machine.nds.frames();
         loop {
             self.server.serve(&mut self.machine);

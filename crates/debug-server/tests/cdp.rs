@@ -44,8 +44,13 @@ impl Drop for Running {
 /// Starts a session on a free loopback port with systest loaded, running
 /// frames until dropped.
 fn start() -> Running {
+    start_with("systest")
+}
+
+/// [`start`] with `tests/roms/<name>.nds`.
+fn start_with(name: &str) -> Running {
     let mut session = Session::start("127.0.0.1:0".parse().unwrap()).unwrap();
-    let rom = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/roms/systest.nds");
+    let rom = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../tests/roms/{name}.nds"));
     session.machine.load(rom).unwrap();
     let addr = session.server.local_addr();
     let stop = Arc::new(AtomicBool::new(false));
@@ -497,4 +502,72 @@ async fn searches_pointers_and_snapshots() {
     search.end(cdp::EndSearchRequest {}).await.unwrap();
     let error = search.undo(cdp::UndoSearchRequest {}).await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+}
+
+#[tokio::test]
+async fn the_touch_screen_takes_pointers() {
+    // spitest's ARM7 waits for the pen, then turns the touch screen's
+    // readings into pixels at RESULT7(3) = 0x0230_010C.
+    let running = start_with("spitest");
+    let channel = channel(running.addr).await;
+    let mut target = TargetClient::new(channel.clone());
+    let mut input = InputClient::new(channel.clone());
+    let mut memory = MemoryClient::new(channel.clone());
+
+    let description = target.describe(cdp::DescribeRequest {}).await.unwrap().into_inner();
+    let touch: Vec<_> = description.screens.iter().map(|s| (s.id.as_str(), s.touch)).collect();
+    assert_eq!(touch, [("top", false), ("bottom", true)]);
+    let controls = &description.input_ports[0].devices[0].controls;
+    assert!(
+        controls
+            .iter()
+            .any(|c| c.id == "touch" && c.kind == i32::from(cdp::InputControlKind::Pointer))
+    );
+    assert!(description.spaces.iter().any(|s| s.id == "firmware"));
+
+    let wrong = input
+        .set(cdp::SetInputRequest {
+            pointers: [(
+                "touch".to_string(),
+                cdp::Pointer { screen: "top".into(), ..Default::default() },
+            )]
+            .into(),
+            ..Default::default()
+        })
+        .await;
+    assert_eq!(wrong.unwrap_err().code(), tonic::Code::InvalidArgument);
+    let pen = cdp::Pointer { screen: "bottom".into(), x: 100.0, y: 50.0, pressed: true };
+    input
+        .set(cdp::SetInputRequest {
+            pointers: [("touch".to_string(), pen)].into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let mut results = [0u32; 4];
+    for _ in 0..500 {
+        let read = memory
+            .read(cdp::ReadMemoryRequest {
+                range: Some(cdp::AddressRange {
+                    space: "main-ram".into(),
+                    address: 0x30_0100,
+                    length: 16,
+                }),
+                peek: true,
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        for (k, word) in read.data.chunks_exact(4).enumerate() {
+            results[k] = u32::from_le_bytes(word.try_into().unwrap());
+        }
+        if results[0] == 0x600D_F00D {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(results[0], 0x600D_F00D, "spitest finished");
+    assert_eq!(results[3], 100 | 50 << 16, "touched at (100, 50)");
+    input.release(cdp::ReleaseInputRequest { port: String::new() }).await.unwrap();
 }

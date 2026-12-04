@@ -39,6 +39,10 @@ pub(crate) enum Command {
         debug_server: Option<SocketAddr>,
         /// With a debug server: write where it listens here.
         port_file: Option<String>,
+        /// A firmware dump to use instead of the generated image.
+        firmware: Option<String>,
+        /// Start the clock at this Unix time instead of the host's.
+        time: Option<i64>,
     },
     /// Serve the MCP debugger tools over stdio for a running debug server.
     Mcp {
@@ -67,9 +71,14 @@ usage:
                                   entry point (default 32 instructions)
   nds run <game.nds> [--frames N] [--screenshot out.png]
           [--debug-server <port | address:port> [--port-file <path>]]
+          [--firmware <firmware.bin>] [--time <unix time>]
                                   direct-boot the game and run N frames headless
                                   (default 60), print both CPUs' state and save
                                   both screens as a 256x384 PNG.
+                                  --firmware uses your console's firmware dump
+                                  (user settings, touch calibration) instead of
+                                  the generated one; the clock starts at the
+                                  host's time (UTC) or at --time.
                                   --debug-server serves the Console Debug
                                   Protocol (gRPC) for Code Designer Studio and
                                   other debuggers; a bare port listens on
@@ -129,6 +138,8 @@ pub(crate) fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, S
             let mut screenshot = None;
             let mut debug_server = None;
             let mut port_file = None;
+            let mut firmware = None;
+            let mut time = None;
             while let Some(arg) = args.next() {
                 match arg.as_str() {
                     "--screenshot" => {
@@ -147,6 +158,13 @@ pub(crate) fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, S
                     "--port-file" => {
                         port_file = Some(args.next().ok_or("--port-file needs a file name")?);
                     }
+                    "--firmware" => {
+                        firmware = Some(args.next().ok_or("--firmware needs a file name")?);
+                    }
+                    "--time" => {
+                        let value = args.next().ok_or("--time needs a Unix time")?;
+                        time = Some(value.parse().map_err(|_| format!("bad Unix time {value}"))?);
+                    }
                     flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
                     _ if rom.is_some() => return Err(format!("unexpected argument {arg}")),
                     _ => rom = Some(arg),
@@ -156,7 +174,7 @@ pub(crate) fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, S
             if port_file.is_some() && debug_server.is_none() {
                 return Err("--port-file works with --debug-server".into());
             }
-            Ok(Command::Run { rom, frames, screenshot, debug_server, port_file })
+            Ok(Command::Run { rom, frames, screenshot, debug_server, port_file, firmware, time })
         }
         "mcp" => {
             let (mut attach, mut readonly) = (None, false);
@@ -231,6 +249,8 @@ mod tests {
                 screenshot: Some("out.png".into()),
                 debug_server: None,
                 port_file: None,
+                firmware: None,
+                time: None,
             })
         );
         assert_eq!(
@@ -241,6 +261,8 @@ mod tests {
                 screenshot: None,
                 debug_server: None,
                 port_file: None,
+                firmware: None,
+                time: None,
             })
         );
         assert!(parse_str("run game.nds --screenshot").is_err());
@@ -263,6 +285,13 @@ mod tests {
         };
         assert_eq!(debug_server, Some(SocketAddr::from(([0, 0, 0, 0], 28200))));
         assert!(parse_str("run game.nds --port-file p.json").is_err());
+        let Ok(Command::Run { firmware, time, .. }) =
+            parse_str("run game.nds --firmware fw.bin --time 1796391930")
+        else {
+            panic!()
+        };
+        assert_eq!((firmware.as_deref(), time), (Some("fw.bin"), Some(1_796_391_930)));
+        assert!(parse_str("run game.nds --time soon").is_err());
         assert!(parse_str("run game.nds --debug-server nowhere").is_err());
     }
 

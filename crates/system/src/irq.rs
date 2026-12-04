@@ -33,6 +33,10 @@ pub mod source {
     }
     /// Keypad.
     pub const KEYPAD: u32 = 1 << 12;
+    /// The real-time clock (ARM7).
+    pub const RTC: u32 = 1 << 7;
+    /// An SPI transfer finished (ARM7).
+    pub const SPI: u32 = 1 << 23;
     /// IPC sync request from the other CPU.
     pub const IPC_SYNC: u32 = 1 << 16;
     /// IPC send FIFO became empty.

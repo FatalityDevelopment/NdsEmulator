@@ -50,7 +50,7 @@ const MAX_LINES: u32 = 512;
 /// How long tools that run the console wait for it to stop by default.
 const DEFAULT_WAIT_MS: u64 = 5000;
 /// Tools left out with `readonly`.
-const WRITE_TOOLS: [&str; 3] = ["nds_write_memory", "nds_set_register", "nds_press"];
+const WRITE_TOOLS: [&str; 4] = ["nds_write_memory", "nds_set_register", "nds_press", "nds_touch"];
 /// The registers `nds_registers` shows, in order.
 const REGISTERS: [&str; 16] = [
     "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "sp", "lr",
@@ -452,6 +452,20 @@ pub struct PressArgs {
     pub buttons: Vec<String>,
     /// Frames to hold them (default 6); 0 holds until changed.
     pub frames: Option<u32>,
+}
+
+/// `nds_touch`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TouchArgs {
+    /// The pixel to touch on the bottom screen, 0–255.
+    pub x: u32,
+    /// 0–191.
+    pub y: u32,
+    /// Frames to hold the pen down (default 6); 0 holds until changed.
+    pub frames: Option<u32>,
+    /// Buttons to hold at the same time (input replaces what nds_press
+    /// held).
+    pub buttons: Option<Vec<String>>,
 }
 
 /// `nds_search_start`.
@@ -1108,6 +1122,31 @@ impl NdsTools {
             return ok("released");
         }
         ok(format!("holding {} for {frames} frames", args.buttons.join("+")))
+    }
+
+    #[tool(description = "Touch the bottom screen at a pixel with the stylus for some frames \
+        (default 6), optionally holding buttons too.")]
+    async fn nds_touch(&self, Parameters(args): Parameters<TouchArgs>) -> ToolResult {
+        if args.x > 255 || args.y > 191 {
+            return fail(format!("({}, {}) is off the 256x192 screen", args.x, args.y));
+        }
+        let buttons = args.buttons.unwrap_or_default();
+        let controls = buttons.iter().map(|b| (b.to_ascii_lowercase(), 1.0)).collect();
+        let pen = cdp::Pointer {
+            screen: "bottom".into(),
+            x: f64::from(args.x),
+            y: f64::from(args.y),
+            pressed: true,
+        };
+        let frames = args.frames.unwrap_or(6);
+        let request = cdp::SetInputRequest {
+            controls,
+            pointers: [("touch".to_string(), pen)].into(),
+            frames,
+            ..Default::default()
+        };
+        tri!(self, InputClient::new(self.channel.clone()).set(request).await);
+        ok(format!("touching ({}, {}) for {frames} frames", args.x, args.y))
     }
 }
 
