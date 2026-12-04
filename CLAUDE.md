@@ -67,6 +67,7 @@ cargo test --workspace
 cargo run --release -p nds -- info game.nds [--files]
 cargo run --release -p nds -- disasm game.nds [--arm7] [--thumb] [--count N]
 scripts/disasm-roundtrip.py arm 9    # disassembler vs llvm-mc (arm|thumb, 7|9)
+tools/testroms/build.sh              # rebuild tests/roms/*.nds (clang, ld.lld, llvm-objcopy, python3)
 ```
 
 ## Hardware facts that bite
