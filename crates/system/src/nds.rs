@@ -7,6 +7,10 @@
 //! CPU's own time, so devices see the exact time of an access.
 //!
 //! An SWI is run by the HLE BIOS when the CPU arrives at the SWI vector.
+//!
+//! A debugger runs slices through [`Nds::run_slice_probed`]: a [`Probe`]
+//! sees each instruction before it runs and can stop there. A stopped
+//! slice is finished by the next call, so stopping changes no timing.
 
 use nds_arm::{Arm, Mode, Model};
 
@@ -22,6 +26,24 @@ pub const SLICE: u64 = 64;
 /// Offset of the SWI vector.
 const SWI_VECTOR: u32 = 0x08;
 
+/// Looks at each instruction before it runs, for a debugger.
+pub trait Probe {
+    /// Called before CPU `cpu` ([`ARM9`] or [`ARM7`]) runs the instruction
+    /// at `arm.pc()` (or takes an IRQ there). Returning true stops the
+    /// console before it; the instruction runs when the console next runs.
+    fn stop(&mut self, cpu: usize, arm: &Arm) -> bool;
+}
+
+/// A probe that never stops: plain [`Nds::run_slice`].
+struct NoProbe;
+
+impl Probe for NoProbe {
+    #[inline(always)]
+    fn stop(&mut self, _: usize, _: &Arm) -> bool {
+        false
+    }
+}
+
 /// A Nintendo DS.
 pub struct Nds {
     /// The ARM946E-S.
@@ -33,6 +55,8 @@ pub struct Nds {
     /// Each CPU's time, in ARM9 cycles.
     time: [u64; 2],
     hle: [Hle; 2],
+    /// The end of a slice a probe stopped, to be finished first.
+    slice_end: Option<u64>,
 }
 
 impl Default for Nds {
@@ -52,6 +76,7 @@ impl Nds {
             hw: Hardware::new(),
             time: [0; 2],
             hle: [Hle::default(); 2],
+            slice_end: None,
         };
         nds.hw.map_tcm(nds.arm9.cp15());
         nds
@@ -93,17 +118,35 @@ impl Nds {
 
     /// Runs one slice: up to [`SLICE`] cycles, never past the next event.
     pub fn run_slice(&mut self) {
-        let start = self.now();
-        let end = (start + SLICE).min(self.hw.scheduler.next_time()).max(start + 1);
-        self.run_arm9(end);
-        self.run_arm7(end);
+        self.run_slice_probed(&mut NoProbe);
+    }
+
+    /// Like [`Nds::run_slice`], asking `probe` before each instruction.
+    /// Returns the CPU the probe stopped, which leaves the slice unfinished:
+    /// the next slice run finishes it, starting with that instruction.
+    pub fn run_slice_probed<P: Probe>(&mut self, probe: &mut P) -> Option<usize> {
+        let end = self.slice_end.take().unwrap_or_else(|| {
+            let start = self.now();
+            (start + SLICE).min(self.hw.scheduler.next_time()).max(start + 1)
+        });
+        for cpu in [ARM9, ARM7] {
+            let stopped =
+                if cpu == ARM9 { self.run_arm9(end, probe) } else { self.run_arm7(end, probe) };
+            if stopped {
+                self.slice_end = Some(end);
+                return Some(cpu);
+            }
+        }
         self.hw.scheduler.set_now(end);
         while let Some((time, event)) = self.hw.scheduler.pop_due(end) {
             self.hw.handle_event(event, time);
         }
+        None
     }
 
-    fn run_arm9(&mut self, end: u64) {
+    /// Runs the ARM9 to `end`; true if `probe` stopped it.
+    #[inline]
+    fn run_arm9<P: Probe>(&mut self, end: u64, probe: &mut P) -> bool {
         while self.time[ARM9] < end {
             let irq = &self.hw.irq[ARM9];
             self.arm9.set_irq_line(irq.line());
@@ -113,6 +156,9 @@ impl Nds {
                     break;
                 }
                 self.arm9.wake();
+            }
+            if probe.stop(ARM9, &self.arm9) {
+                return true;
             }
             self.hw.scheduler.set_now(self.time[ARM9]);
             self.arm9.step(&mut Arm9Bus(&mut self.hw));
@@ -125,9 +171,12 @@ impl Nds {
                 }
             }
         }
+        false
     }
 
-    fn run_arm7(&mut self, end: u64) {
+    /// Runs the ARM7 to `end`; true if `probe` stopped it.
+    #[inline]
+    fn run_arm7<P: Probe>(&mut self, end: u64, probe: &mut P) -> bool {
         while self.time[ARM7] < end {
             let irq = &self.hw.irq[ARM7];
             self.arm7.set_irq_line(irq.line());
@@ -137,6 +186,9 @@ impl Nds {
                     break;
                 }
                 self.arm7.wake();
+            }
+            if probe.stop(ARM7, &self.arm7) {
+                return true;
             }
             self.hw.scheduler.set_now(self.time[ARM7]);
             self.arm7.step(&mut Arm7Bus(&mut self.hw));
@@ -153,6 +205,7 @@ impl Nds {
                 self.arm7.halt();
             }
         }
+        false
     }
 
     /// The top and bottom screens, 256×192 `0xFFRRGGBB` pixels each.

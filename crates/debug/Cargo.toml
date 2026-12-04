@@ -1,0 +1,16 @@
+[package]
+name = "nds-debug"
+description = "The Nintendo DS emulator's debugger engine: execution control, breakpoints, memory spaces, registers, disassembly"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+nds-arm = { path = "../arm" }
+nds-cart = { path = "../cart" }
+nds-system = { path = "../system" }
+
+[lints]
+workspace = true

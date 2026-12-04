@@ -174,6 +174,12 @@ impl Vram {
         &self.data
     }
 
+    /// The backing memory, writable (for debuggers; the CPUs write through
+    /// [`Vram::cpu_write16`] and [`Vram::cpu_write32`]).
+    pub fn data_mut(&mut self) -> &mut [u8] {
+        &mut self.data
+    }
+
     // ── CPU access ──────────────────────────────────────────────────────
 
     /// Which region and offset in it a CPU address hits.

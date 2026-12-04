@@ -6,7 +6,8 @@
 //! RFC 1951 (DEFLATE, stored blocks).
 
 /// Encodes `width` × `height` pixels of `0x__RRGGBB` as a PNG file.
-pub(crate) fn encode(width: usize, height: usize, pixels: &[u32]) -> Vec<u8> {
+#[must_use]
+pub fn encode(width: usize, height: usize, pixels: &[u32]) -> Vec<u8> {
     // Each row: filter type 0, then RGB triples.
     let mut raw = Vec::with_capacity(height * (1 + width * 3));
     for row in pixels.chunks(width).take(height) {

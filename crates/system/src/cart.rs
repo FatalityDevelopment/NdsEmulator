@@ -52,6 +52,12 @@ impl Slot {
         self.rom = rom;
     }
 
+    /// The inserted card's image (empty: no card).
+    #[must_use]
+    pub fn rom(&self) -> &[u8] {
+        &self.rom
+    }
+
     /// The chip ID: the Macronix-style ID real cards return, with the size
     /// in MiB − 1 in byte 1.
     #[must_use]

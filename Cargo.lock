@@ -8,6 +8,7 @@ version = "0.1.0"
 dependencies = [
  "nds-arm",
  "nds-cart",
+ "nds-debug",
  "nds-system",
 ]
 
@@ -18,6 +19,15 @@ version = "0.1.0"
 [[package]]
 name = "nds-cart"
 version = "0.1.0"
+
+[[package]]
+name = "nds-debug"
+version = "0.1.0"
+dependencies = [
+ "nds-arm",
+ "nds-cart",
+ "nds-system",
+]
 
 [[package]]
 name = "nds-system"
