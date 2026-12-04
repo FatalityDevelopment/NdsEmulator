@@ -181,10 +181,10 @@ fn user_bank_transfers() {
     cpu.set_cpsr(0x92);
     cpu.set_reg(0, DATA_BASE);
     cpu.set_reg(13, 0xAAAA);
-    cpu.step(&mut bus).unwrap();
+    cpu.step(&mut bus);
     assert_eq!([bus.word(DATA_BASE), bus.word(DATA_BASE + 4)], [0x1313, 0x1414]);
     bus.set_word(DATA_BASE, 0x5555);
-    cpu.step(&mut bus).unwrap();
+    cpu.step(&mut bus);
     assert_eq!(cpu.reg(13), 0xAAAA);
     cpu.set_cpsr(SYSTEM_MODE);
     assert_eq!(cpu.reg(13), 0x5555);

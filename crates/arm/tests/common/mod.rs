@@ -91,7 +91,7 @@ pub fn run_with(
     let (mut cpu, mut bus) = setup(model, program);
     prepare(&mut cpu, &mut bus);
     for _ in 0..steps {
-        cpu.step(&mut bus).expect("instruction should be implemented");
+        cpu.step(&mut bus);
     }
     (cpu, bus)
 }
@@ -131,7 +131,7 @@ pub fn run_thumb(
     cpu.set_reg(15, PROGRAM_BASE);
     prepare(&mut cpu, &mut bus);
     for _ in 0..steps {
-        cpu.step(&mut bus).expect("instruction should be implemented");
+        cpu.step(&mut bus);
     }
     (cpu, bus)
 }

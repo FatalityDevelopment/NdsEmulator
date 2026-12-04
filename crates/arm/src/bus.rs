@@ -1,5 +1,7 @@
 //! The CPU's view of memory.
 
+use crate::Cp15;
+
 /// Memory as one CPU sees it. Addresses are aligned by the caller: `read16`
 /// and `write16` get even addresses, `read32` and `write32` multiples of
 /// four. The CPU applies the architecture's rules for misaligned accesses
@@ -17,4 +19,8 @@ pub trait Bus {
     fn write16(&mut self, addr: u32, value: u16);
     /// Writes a word to a word-aligned address.
     fn write32(&mut self, addr: u32, value: u32);
+
+    /// Called after the ARM9 changes CP15's control register or a TCM
+    /// region, so the bus can remap ITCM and DTCM. The ARM7 never calls it.
+    fn tcm_changed(&mut self, _cp15: &Cp15) {}
 }

@@ -11,7 +11,8 @@ description: How to add, fix or review ARM and Thumb instructions in crates/arm 
 |---|---|
 | `crates/arm/src/cpu.rs` | `Arm` state, `Model`, mode banking, `step`, `raise` (exception entry), `branch`/`branch_exchange`/`write_result` |
 | `crates/arm/src/psr.rs` | `Psr` flags, `Mode`, the condition table |
-| `crates/arm/src/bus.rs` | the `Bus` trait (aligned accesses only) |
+| `crates/arm/src/bus.rs` | the `Bus` trait (aligned accesses only, `tcm_changed` hook) |
+| `crates/arm/src/cp15.rs` | CP15 registers, TCM regions, the effects of a write |
 | `crates/arm/src/arm/mod.rs` | ARM-state decode: groups by bits 27–25, the miscellaneous encodings, coprocessors, unconditional (cond = 0xF) space |
 | `arm/alu.rs` | barrel shifter, data processing, MRS/MSR |
 | `arm/multiply.rs` | MUL/MLA, long multiplies, DSP multiplies, QADD family, CLZ |
@@ -50,9 +51,13 @@ description: How to add, fix or review ARM and Thumb instructions in crates/arm 
 ## Exceptions vs. errors
 
 - Guest-visible: `self.undefined(pc)`, `self.raise(Exception::X, return_address)`.
-- Not emulated yet: `return Err(self.unimplemented(pc, op, "what"))` *before
-  changing any state*; `step` restores the PC so the host can report it.
-  Never `panic!` or silently ignore an instruction.
+- There is no "unimplemented" path: every encoding either executes or
+  raises the undefined-instruction exception, as on hardware. Never
+  `panic!` or silently ignore an instruction.
+- Coprocessors: only MRC/MCR to CP15 on the ARM9, from privileged modes
+  (`op_mrc_mcr`, `cp15.rs`). LDC/STC/CDP and every other coprocessor are
+  undefined. CP15 writes go through `Arm::write_cp15`, which updates the
+  vector base, halts, and calls `Bus::tcm_changed` after TCM changes.
 
 ## Adding an instruction — checklist
 
@@ -74,8 +79,6 @@ description: How to add, fix or review ARM and Thumb instructions in crates/arm 
 
 ## Known gaps (good next tasks)
 
-- CP15 (MRC/MCR to p15 on the ARM9 report `Unimplemented`): control
-  register, TCM regions, protection unit registers, wait-for-interrupt.
 - Cycle timing: one cycle per instruction for now; needs waitstates from the
   bus and the internal cycles of multiplies, loads and branches.
 - Disassembler and assembler (for the debugger and Code Designer Studio).

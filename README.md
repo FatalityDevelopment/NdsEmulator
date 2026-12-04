@@ -13,7 +13,7 @@ hardware.
 | Component | State |
 |---|---|
 | Cartridge image | Header (title, codes, binaries, tables), CRC16 checks, NitroFS listing |
-| ARM CPU | Both cores (ARMv5TE ARM9, ARMv4T ARM7): every ARM and Thumb instruction but the coprocessor ones, modes and banking, exceptions, IRQs. Next: CP15, the disassembler |
+| ARM CPU | Both cores (ARMv5TE ARM9, ARMv4T ARM7): every ARM and Thumb instruction, CP15, modes and banking, exceptions, IRQs, halting. Next: the disassembler |
 | Everything else | Planned |
 
 ## Building

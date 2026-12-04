@@ -6,7 +6,7 @@
 | Cartridge image (header, CRC16, NitroFS) | ✅ Done | `nds info --files` |
 | ARM interpreter, ARM state | ✅ Done | ARMv4T + ARMv5TE instructions (no coprocessors), modes, exceptions, IRQ; 1 cycle per instruction |
 | Thumb state | ✅ Done | Translated to ARM encodings where the semantics match | |
-| CP15, TCMs | ⏳ | |
+| CP15 | ✅ Done | Every register; TCM layout reported to the bus; wait for interrupt. Protection unit stored, not enforced |
 | Disassembler / assembler | ⏳ | Needed by the debugger |
 | System: buses, scheduler, IRQ, timers, DMA, IPC, maths | ⏳ | |
 | Direct boot + HLE BIOS | ⏳ | First milestone that runs homebrew |

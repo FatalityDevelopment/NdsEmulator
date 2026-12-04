@@ -33,6 +33,7 @@ Write the word in the test with the assembly as a trailing comment:
 | `data_processing.rs` | ALU ops, shifter operands and carry-out, flags, PC as operand/destination |
 | `branch.rs` | B/BL/BX/BLX, conditions |
 | `multiply.rs` | MUL/MLA, long multiplies, DSP multiplies, QADD family, CLZ |
+| `cp15.rs` | MRC/MCR, TCM remap notifications, wait for interrupt, privilege checks |
 | `thumb.rs` | every Thumb format, BL/BLX pairs, IRQs in Thumb state |
 | `load_store.rs` | LDR/STR/LDRB/LDRH/LDRSB/LDRSH, LDRD/STRD, SWP, LDM/STM, writeback, misaligned access |
 

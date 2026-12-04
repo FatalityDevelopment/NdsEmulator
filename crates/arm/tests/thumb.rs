@@ -260,13 +260,13 @@ fn irq_in_thumb_state_returns_to_the_right_instruction() {
     let (mut cpu, mut bus) = run_thumb(Model::Arm7, &[0x2001, 0x2102], 0, |_, bus| {
         bus.set_word(0x18, 0xe25e_f004);
     }); // movs r0, #1 ; movs r1, #2
-    cpu.step(&mut bus).unwrap();
+    cpu.step(&mut bus);
     cpu.set_irq_line(true);
-    cpu.step(&mut bus).unwrap();
+    cpu.step(&mut bus);
     cpu.set_irq_line(false);
-    cpu.step(&mut bus).unwrap();
+    cpu.step(&mut bus);
     assert_eq!(cpu.pc(), T + 2);
     assert!(cpu.cpsr().thumb());
-    cpu.step(&mut bus).unwrap();
+    cpu.step(&mut bus);
     assert_eq!((cpu.reg(0), cpu.reg(1)), (1, 2));
 }

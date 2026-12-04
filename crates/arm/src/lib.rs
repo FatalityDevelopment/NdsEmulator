@@ -17,10 +17,12 @@
 
 mod arm;
 mod bus;
+mod cp15;
 mod cpu;
 mod psr;
 mod thumb;
 
 pub use bus::Bus;
-pub use cpu::{Arm, ArmError, Exception, Model};
+pub use cp15::{CACHE_TYPE, Cp15, MAIN_ID, TCM_SIZE, control};
+pub use cpu::{Arm, Exception, Model};
 pub use psr::{Mode, Psr};

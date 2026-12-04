@@ -11,6 +11,7 @@ use std::fmt;
 
 use crate::{
     Bus,
+    cp15::{Cp15, Effect},
     psr::{Mode, Psr, bits},
 };
 
@@ -66,34 +67,6 @@ impl Exception {
     }
 }
 
-/// A host-side failure: the guest did something the emulator cannot do yet.
-/// Guest faults are emulated exceptions, never errors.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ArmError {
-    /// A valid instruction (or state) that is not emulated yet. The CPU is
-    /// left as it was before the instruction.
-    Unimplemented {
-        /// Address of the instruction.
-        pc: u32,
-        /// Its encoding.
-        opcode: u32,
-        /// What is missing.
-        what: &'static str,
-    },
-}
-
-impl fmt::Display for ArmError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unimplemented { pc, opcode, what } => {
-                write!(f, "unimplemented {what} ({opcode:#010x}) at {pc:#010x}")
-            }
-        }
-    }
-}
-
-impl std::error::Error for ArmError {}
-
 /// One ARM core.
 #[derive(Clone)]
 pub struct Arm {
@@ -113,6 +86,10 @@ pub struct Arm {
     /// the ARM9; the ARM7's are at 0).
     vector_base: u32,
     irq_line: bool,
+    /// Waiting for an interrupt (CP15 on the ARM9, HALTCNT on the ARM7).
+    halted: bool,
+    /// The ARM9's system control coprocessor; unused on the ARM7.
+    cp15: Cp15,
     /// Instructions executed.
     cycles: u64,
 }
@@ -147,6 +124,8 @@ impl Arm {
             branched: false,
             vector_base,
             irq_line: false,
+            halted: false,
+            cp15: Cp15::new(),
             cycles: 0,
         };
         cpu.r[15] = vector_base;
@@ -230,8 +209,42 @@ impl Arm {
         self.vector_base = base;
     }
 
+    /// Stops executing until the IRQ line goes high (the ARM7's HALTCNT;
+    /// the ARM9 halts itself through CP15).
+    pub fn halt(&mut self) {
+        self.halted = true;
+    }
+
+    /// Whether the CPU waits for an interrupt. `step` does nothing while it
+    /// does; the system skips the time to its next event.
+    #[must_use]
+    pub fn is_halted(&self) -> bool {
+        self.halted
+    }
+
+    /// The ARM9's CP15 registers.
+    #[must_use]
+    pub fn cp15(&self) -> &Cp15 {
+        &self.cp15
+    }
+
+    /// Writes a CP15 register as MCR would, applying its effects (vector
+    /// base, TCM remapping, halt). Direct boot uses it to set up what the
+    /// BIOS leaves behind.
+    pub fn write_cp15<B: Bus>(&mut self, bus: &mut B, crn: u32, crm: u32, opc2: u32, value: u32) {
+        match self.cp15.write(crn, crm, opc2, value) {
+            Effect::None => {}
+            Effect::Halt => self.halted = true,
+            Effect::Remap => {
+                self.vector_base = self.cp15.vector_base();
+                bus.tcm_changed(&self.cp15);
+            }
+        }
+    }
+
     /// Drives the IRQ input. While it is high and CPSR.I is clear, the next
-    /// `step` takes the interrupt instead of executing an instruction.
+    /// `step` takes the interrupt instead of executing an instruction. It
+    /// also ends a halt, whatever CPSR.I says.
     pub fn set_irq_line(&mut self, high: bool) {
         self.irq_line = high;
     }
@@ -334,49 +347,39 @@ impl Arm {
         self.raise(Exception::Undefined, pc.wrapping_add(size));
     }
 
-    #[cold]
-    pub(crate) fn unimplemented(&self, pc: u32, opcode: u32, what: &'static str) -> ArmError {
-        ArmError::Unimplemented { pc, opcode, what }
-    }
-
     // ── Execution ───────────────────────────────────────────────────────
 
-    /// Executes one instruction, or takes a pending IRQ.
-    ///
-    /// # Errors
-    ///
-    /// [`ArmError::Unimplemented`] for an instruction the emulator cannot
-    /// run yet; the CPU state is unchanged, so the host can report it.
-    pub fn step<B: Bus>(&mut self, bus: &mut B) -> Result<(), ArmError> {
+    /// Executes one instruction, or takes a pending IRQ. Does nothing
+    /// while halted and the IRQ line is low.
+    pub fn step<B: Bus>(&mut self, bus: &mut B) {
+        if self.halted {
+            if !self.irq_line {
+                return;
+            }
+            self.halted = false;
+        }
         if self.irq_line && !self.cpsr.irq_disabled() {
             // LR_irq = next instruction + 4, so `SUBS pc, lr, #4` returns.
             self.raise(Exception::Irq, self.r[15].wrapping_add(4));
             self.branched = false;
-            return Ok(());
+            return;
         }
         let pc = self.r[15];
-        if self.cpsr.thumb() {
+        self.branched = false;
+        let size = if self.cpsr.thumb() {
             let opcode = u32::from(bus.read16(pc & !1));
             self.r[15] = pc.wrapping_add(4);
-            self.branched = false;
             self.execute_thumb(bus, opcode, pc);
-            if !self.branched {
-                self.r[15] = pc.wrapping_add(2);
-            }
-            self.cycles += 1;
-            return Ok(());
-        }
-        let opcode = bus.read32(pc & !3);
-        self.r[15] = pc.wrapping_add(8);
-        self.branched = false;
-        if let Err(e) = self.execute_arm(bus, opcode, pc) {
-            self.r[15] = pc;
-            return Err(e);
-        }
+            2
+        } else {
+            let opcode = bus.read32(pc & !3);
+            self.r[15] = pc.wrapping_add(8);
+            self.execute_arm(bus, opcode, pc);
+            4
+        };
         if !self.branched {
-            self.r[15] = pc.wrapping_add(4);
+            self.r[15] = pc.wrapping_add(size);
         }
         self.cycles += 1;
-        Ok(())
     }
 }
