@@ -12,8 +12,9 @@ for the full plan; ✱ = exists today):
   timing, the cartridge slot and its save chip (EEPROM/FLASH/FRAM), the SPI bus (firmware flash, touch screen,
   power manager), the RTC, HLE BIOS and direct boot.
 - `crates/video` ✱ — `nds-video`: VRAM banking, the two 2D engines and
-  the 3D engine (geometry and a software renderer); later display capture. `crates/spu` —
-  sound. `crates/wifi` — the wireless hardware.
+  the 3D engine (geometry and a software renderer); later display capture.
+- `crates/spu` ✱ — `nds-spu`: the sound processor (16 channels, mixer,
+  capture). `crates/wifi` — the wireless hardware.
 - `crates/debug` ✱ — `nds-debug`: the debugger engine for remote
   debuggers (pause/step/run-to/frame advance, breakpoints, watchpoints,
   conditions, call stacks, memory spaces, registers, disassembly, value
@@ -74,7 +75,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo run --release -p nds -- info game.nds [--files]
 cargo run --release -p nds -- disasm game.nds [--arm7] [--thumb] [--count N]
-cargo run --release -p nds -- run game.nds [--frames N] [--screenshot out.png] [--firmware fw.bin] [--time T] [--save-type T]
+cargo run --release -p nds -- run game.nds [--frames N] [--screenshot out.png] [--wav out.wav] [--firmware fw.bin] [--time T] [--save-type T]
 cargo run --release -p nds -- run game.nds --debug-server 0 --port-file port.json
 cargo run --release -p nds -- mcp --port-file port.json   # MCP tools on that game
 scripts/disasm-roundtrip.py arm 9    # disassembler vs llvm-mc (arm|thumb, 7|9)

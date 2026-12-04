@@ -1,0 +1,13 @@
+[package]
+name = "nds-spu"
+description = "The Nintendo DS's sound processor for the DS emulator: 16 channels, the mixer and sound capture"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

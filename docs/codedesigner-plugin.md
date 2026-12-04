@@ -94,7 +94,9 @@ Capabilities claimed in `Describe`: `breakpoints.exec`,
 `execution.step-over`, `execution.step-out`, `execution.run-to`,
 `execution.frame-advance`, `execution.reset`, `memory.peek`,
 `code.disassemble`, `call-stack`, `search`, `snapshots`,
-`snapshots.history`, `input.inject`, `media.frames.png`, `storage.create`.
+`snapshots.history`, `input.inject`, `media.audio`, `media.frames.png`,
+`storage.create`. `Media.Audio` streams the sound as one chunk per frame
+(16-bit stereo, 32728 Hz).
 Methods for what
 is missing answer UNIMPLEMENTED.
 

@@ -618,3 +618,36 @@ async fn the_save_chip_is_storage() {
     assert_eq!(eject.unwrap_err().code(), tonic::Code::FailedPrecondition);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[tokio::test]
+async fn the_sound_streams() {
+    // soundtest ends with channel 8 playing a square wave panned left.
+    let running = start_with("soundtest");
+    let channel = channel(running.addr).await;
+    let mut target = TargetClient::new(channel.clone());
+    let mut media = MediaClient::new(channel.clone());
+    let description = target.describe(cdp::DescribeRequest {}).await.unwrap().into_inner();
+    assert!(description.capabilities.contains(&"media.audio".to_string()));
+
+    let mut stream = media.audio(cdp::AudioRequest {}).await.unwrap().into_inner();
+    let mut heard = false;
+    for _ in 0..200 {
+        let chunk = tokio::time::timeout(Duration::from_secs(10), stream.next())
+            .await
+            .expect("no audio")
+            .unwrap()
+            .unwrap();
+        assert_eq!((chunk.sample_rate, chunk.channels), (32_728, 2));
+        assert_eq!(chunk.pcm.len() % 4, 0);
+        let left: Vec<i16> = chunk
+            .pcm
+            .chunks_exact(4)
+            .map(|frame| i16::from_le_bytes([frame[0], frame[1]]))
+            .collect();
+        if left.contains(&-0x8000) && left.contains(&0x7FC0) {
+            heard = true;
+            break;
+        }
+    }
+    assert!(heard, "the square wave was never heard");
+}

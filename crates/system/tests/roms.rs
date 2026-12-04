@@ -159,6 +159,32 @@ fn gfxtest() {
 }
 
 #[test]
+fn soundtest() {
+    let mut nds = run_to_completion("soundtest", 30);
+    assert_eq!(result7(&mut nds, 1), 2, "PCM16 one-shot: busy, then stopped");
+    assert_eq!(
+        (result7(&mut nds, 2), result7(&mut nds, 3)),
+        (4, 4),
+        "capture: a duty-3 square wave is half low, half high"
+    );
+    assert_eq!(result7(&mut nds, 4), 1, "a looping ADPCM channel keeps playing");
+    assert_eq!(result7(&mut nds, 5), 0x200, "SOUNDBIAS");
+    assert_eq!(result7(&mut nds, 6), 0x807F, "SOUNDCNT");
+    // Channel 8 still plays, panned left: the left output swings between
+    // the DAC's ends, the right stays at the bias.
+    let mut audio = Vec::new();
+    nds.take_audio(&mut audio);
+    nds.run_frame();
+    audio.clear();
+    nds.take_audio(&mut audio);
+    assert!((540..=560).contains(&(audio.len() / 2)), "one frame is about 549 samples");
+    let left: Vec<i16> = audio.iter().step_by(2).copied().collect();
+    assert!(left.iter().all(|&s| s == -0x8000 || s == 0x7FC0), "{:?}", &left[..16]);
+    assert_eq!(left.iter().filter(|&&s| s < 0).count(), left.len() / 2);
+    assert!(audio.iter().skip(1).step_by(2).all(|&s| s == 0));
+}
+
+#[test]
 fn gfx3d() {
     // A red triangle, a translucent blue band in front of it and a
     // textured quad (green left half, yellow right half) over a grey clear

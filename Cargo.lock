@@ -771,11 +771,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nds-spu"
+version = "0.1.0"
+
+[[package]]
 name = "nds-system"
 version = "0.1.0"
 dependencies = [
  "nds-arm",
  "nds-cart",
+ "nds-spu",
  "nds-video",
 ]
 

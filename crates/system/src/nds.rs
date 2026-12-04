@@ -384,6 +384,15 @@ impl Nds {
         self.hw.screens()
     }
 
+    /// Moves the sound made since the last call to the end of `out`:
+    /// interleaved left/right 16-bit samples at
+    /// [`SAMPLE_RATE`](nds_spu::SAMPLE_RATE). At most a second is kept.
+    pub fn take_audio(&mut self, out: &mut Vec<i16>) {
+        let now = self.hw.scheduler.now();
+        self.hw.sync_sound(now);
+        self.hw.spu.drain(out);
+    }
+
     // ── Input ───────────────────────────────────────────────────────────
 
     /// Sets the pressed buttons (see [`keys`](crate::keys)).

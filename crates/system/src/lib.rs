@@ -34,6 +34,7 @@ pub use boot::{HEADER_ADDRESS, USER_SETTINGS_ADDRESS};
 pub use bus::{ARM7, ARM9, Arm7Bus, Arm9Bus, BIOS7_SIZE, BIOS9_SIZE, Hardware, MAIN_RAM_SIZE};
 pub use firmware::user_settings;
 pub use nds::{Access, Clock, Config, Nds, Probe, SLICE};
+pub use nds_spu as spu;
 pub use nds_video::{self as video, vram};
 
 /// Button bits for [`Nds::set_buttons`] (1 = pressed).

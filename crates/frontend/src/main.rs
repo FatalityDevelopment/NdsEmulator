@@ -2,6 +2,7 @@
 
 mod args;
 mod debugging;
+mod wav;
 
 use std::process::ExitCode;
 
@@ -30,6 +31,7 @@ fn main() -> ExitCode {
             rom,
             frames,
             screenshot,
+            wav,
             debug_server,
             port_file,
             firmware,
@@ -39,6 +41,7 @@ fn main() -> ExitCode {
             let options = RunOptions {
                 frames,
                 screenshot,
+                wav,
                 debug_server,
                 port_file,
                 firmware,
@@ -81,8 +84,20 @@ fn run(path: &str, options: &RunOptions) -> Result<(), String> {
             let frames = options.frames.unwrap_or(60);
             let mut nds = Nds::with_config(&config);
             nds.direct_boot(&rom);
+            let mut audio = Vec::new();
             for _ in 0..frames {
                 nds.run_frame();
+                if options.wav.is_some() {
+                    nds.take_audio(&mut audio);
+                }
+            }
+            if let Some(out) = &options.wav {
+                std::fs::write(out, wav::encode(nds_system::spu::SAMPLE_RATE, &audio))
+                    .map_err(|e| format!("writing {out}: {e}"))?;
+                println!(
+                    "Saved {out} ({:.2} s of sound)",
+                    audio.len() as f64 / 2.0 / f64::from(nds_system::spu::SAMPLE_RATE)
+                );
             }
             let backup = &nds.hw.slot.backup;
             if backup.dirty {
@@ -122,6 +137,7 @@ fn run(path: &str, options: &RunOptions) -> Result<(), String> {
 struct RunOptions {
     frames: Option<u64>,
     screenshot: Option<String>,
+    wav: Option<String>,
     debug_server: Option<std::net::SocketAddr>,
     port_file: Option<String>,
     firmware: Option<String>,

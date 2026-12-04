@@ -37,6 +37,8 @@ pub(crate) enum Command {
         frames: Option<u64>,
         /// Save both screens (top above bottom) as a PNG here at the end.
         screenshot: Option<String>,
+        /// Record the sound to this WAV file.
+        wav: Option<String>,
         /// Serve the debug server here.
         debug_server: Option<SocketAddr>,
         /// With a debug server: write where it listens here.
@@ -73,12 +75,13 @@ usage:
   nds disasm <game.nds> [--arm7] [--thumb] [--count N]
                                   disassemble the ARM9 (or ARM7) binary from its
                                   entry point (default 32 instructions)
-  nds run <game.nds> [--frames N] [--screenshot out.png]
+  nds run <game.nds> [--frames N] [--screenshot out.png] [--wav out.wav]
           [--debug-server <port | address:port> [--port-file <path>]]
           [--firmware <firmware.bin>] [--time <unix time>] [--save-type <type>]
                                   direct-boot the game and run N frames headless
                                   (default 60), print both CPUs' state and save
-                                  both screens as a 256x384 PNG.
+                                  both screens as a 256x384 PNG; --wav records
+                                  the sound (16-bit stereo, 32728 Hz).
                                   --firmware uses your console's firmware dump
                                   (user settings, touch calibration) instead of
                                   the generated one; the clock starts at the
@@ -146,6 +149,7 @@ pub(crate) fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, S
             let mut rom = None;
             let mut frames = None;
             let mut screenshot = None;
+            let mut wav = None;
             let mut debug_server = None;
             let mut port_file = None;
             let mut firmware = None;
@@ -156,6 +160,7 @@ pub(crate) fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, S
                     "--screenshot" => {
                         screenshot = Some(args.next().ok_or("--screenshot needs a file name")?);
                     }
+                    "--wav" => wav = Some(args.next().ok_or("--wav needs a file name")?),
                     "--frames" => {
                         let value = args.next().ok_or("--frames needs a number")?;
                         let count =
@@ -192,10 +197,14 @@ pub(crate) fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, S
             if port_file.is_some() && debug_server.is_none() {
                 return Err("--port-file works with --debug-server".into());
             }
+            if wav.is_some() && debug_server.is_some() {
+                return Err("--wav records plain runs (debuggers stream the sound)".into());
+            }
             Ok(Command::Run {
                 rom,
                 frames,
                 screenshot,
+                wav,
                 debug_server,
                 port_file,
                 firmware,
@@ -274,6 +283,7 @@ mod tests {
                 rom: "game.nds".into(),
                 frames: Some(600),
                 screenshot: Some("out.png".into()),
+                wav: None,
                 debug_server: None,
                 port_file: None,
                 firmware: None,
@@ -287,6 +297,7 @@ mod tests {
                 rom: "game.nds".into(),
                 frames: None,
                 screenshot: None,
+                wav: None,
                 debug_server: None,
                 port_file: None,
                 firmware: None,
@@ -295,6 +306,11 @@ mod tests {
             })
         );
         assert!(parse_str("run game.nds --screenshot").is_err());
+        let Ok(Command::Run { wav, .. }) = parse_str("run game.nds --wav out.wav") else {
+            panic!()
+        };
+        assert_eq!(wav.as_deref(), Some("out.wav"));
+        assert!(parse_str("run game.nds --wav out.wav --debug-server 0").is_err());
         assert!(parse_str("run --frames 5").is_err());
     }
 
