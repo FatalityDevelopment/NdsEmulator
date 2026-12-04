@@ -14,10 +14,11 @@ for the full plan; ✱ = exists today):
 - `crates/video` ✱ — `nds-video`: VRAM banking and the two 2D engines;
   later display capture and the 3D engine. `crates/spu` —
   sound. `crates/wifi` — the wireless hardware.
-- `crates/debug` — the debugger engine for remote debuggers;
-  `crates/debug-server` — its opt-in gRPC server (`proto/ndsdebug.proto`),
-  which Code Designer Studio's DS plugin talks to; `crates/mcp` — the
-  emulator MCP server (`nds mcp`), a client of that server.
+- `crates/debug` ✱ — `nds-debug`: the debugger engine for remote
+  debuggers (pause/step/run-to/frame advance, breakpoints, memory spaces,
+  registers, disassembly with control flow); `crates/debug-server` — its
+  opt-in gRPC server, which Code Designer Studio talks to; `crates/mcp` —
+  the emulator MCP server (`nds mcp`), a client of that server.
 - `crates/frontend` ✱ — the `nds` CLI.
 
 No crate may use `unsafe` (`unsafe_code = "forbid"` workspace-wide). A

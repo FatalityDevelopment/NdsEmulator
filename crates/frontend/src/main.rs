@@ -1,13 +1,13 @@
 //! `nds`: command-line frontend for the Nintendo DS emulator.
 
 mod args;
-mod png;
 
 use std::process::ExitCode;
 
 use args::Command;
 use nds_arm::{Model, disassemble_arm, disassemble_thumb};
 use nds_cart::{Region, Rom};
+use nds_debug::png;
 use nds_system::Nds;
 
 fn main() -> ExitCode {
