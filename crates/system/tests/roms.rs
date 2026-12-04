@@ -158,6 +158,36 @@ fn gfxtest() {
     assert_eq!(pixel(&nds, 1, 128, 100), 0x860000, "red 16 → 6-bit 33 → 8-bit 0x86");
 }
 
+#[test]
+fn gfx3d() {
+    // A red triangle, a translucent blue band in front of it and a
+    // textured quad (green left half, yellow right half) over a grey clear
+    // colour, on engine A's BG0 (top screen).
+    let mut nds = run_to_completion("gfx3d", 10);
+    assert_eq!(result9(&mut nds, 1), 0x000B_0003, "RAM_COUNT: 3 polygons, 11 vertices");
+    assert_eq!(
+        result9(&mut nds, 2),
+        1 << 27 | 1 << 25 | 1 << 16,
+        "GXSTAT: busy, one command waiting for VBlank"
+    );
+    assert_eq!(result9(&mut nds, 3), 0x2000, "POS_RESULT y");
+    assert_eq!(result9(&mut nds, 4), 0x0800, "VEC_RESULT x");
+    assert_eq!(result9(&mut nds, 5) >> 31, 0, "the GXFIFO DMA finished");
+    // Drawn at the VBlank after the swap, shown during the next frame.
+    nds.run_frame();
+    nds.run_frame();
+    assert_eq!(nds.hw.gpu3d.read32(0x600) >> 24 & 0xF, 0b0110, "FIFO empty again");
+    assert_eq!(pixel(&nds, 0, 200, 20), 0x86_8686, "clear colour");
+    assert_eq!(pixel(&nds, 0, 64, 120), 0xFF_0000, "triangle");
+    assert_eq!(pixel(&nds, 0, 64, 50), 0xFF_0000, "near the apex");
+    assert_eq!(pixel(&nds, 0, 20, 60), 0x86_8686, "beside the triangle");
+    assert_eq!(pixel(&nds, 0, 64, 96), 0x75_0086, "the band over the triangle: 17/32 blue");
+    assert_eq!(pixel(&nds, 0, 5, 96), 0x3C_3CC7, "the band over the clear colour");
+    assert_eq!(pixel(&nds, 0, 160, 96), 0x00_FF00, "texels 0–3");
+    assert_eq!(pixel(&nds, 0, 230, 96), 0xFF_FF00, "texels 4–7");
+    assert_eq!(pixel(&nds, 0, 250, 96), 0x86_8686, "right of the quad");
+}
+
 /// Stops every `every` instructions, on either CPU.
 struct StopEvery {
     every: u64,

@@ -19,7 +19,7 @@
 | Debugger engine + gRPC debug server | ✅ Done | The Console Debug Protocol for Code Designer Studio (`nds run --debug-server`): execution control, breakpoints, watchpoints, memory, registers, disassembly, frames, input. Conditions, step out, call stacks, value searches, pointer chains and memory snapshots. `nds mcp` serves debugger tools to AI assistants. Cheats next; see `codedesigner-plugin.md` |
 | Window frontend, input | ⏳ | Touch works through the debug server (`Input.Set` pointers, `nds_touch`) |
 | Cartridge protocol (KEY1, encrypted secure area) | ⏳ | Direct boot needs decrypted secure areas meanwhile |
-| 3D engine | ⏳ | |
+| 3D engine | ✅ Done | Every geometry command (matrices and stacks, lighting, texture coordinate modes, all primitives, culling, clipping, box/position/vector tests), GXFIFO packing, the command ports, GXSTAT and its IRQ, GXFIFO DMA (112 words a start); a software renderer drawn at VBlank: perspective-correct attributes, every texture format, modulation/decal/toon/highlight/shadow, alpha test and blending, translucent sorting, the clear image, edge marking, fog; shown as engine A's BG0 with its own alpha blending. `gfx3d` checks it. Commands run at once (no geometry timing), no anti-aliasing, 1-dot culling or polygon-line limits, no display capture yet |
 | SPU | ⏳ | |
 | Wifi | ⏳ | |
 | JIT | ⏳ | Only after the interpreter is complete; needs the owner's `unsafe` approval |

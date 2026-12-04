@@ -18,6 +18,7 @@ hardware.
 | Disassembler | ARM and Thumb, per core, in unified syntax (checked against llvm-mc) |
 | System | Both memory maps, scheduler, IRQ, timers, DMA, IPC, maths, keypad, LCD timing, cartridge reads, direct boot, HLE BIOS |
 | 2D video | VRAM banking; both engines: every BG mode, sprites, windows, blending, master brightness |
+| 3D video | Geometry engine (matrices, lighting, clipping, tests, GXFIFO and its DMA) and a software renderer (every texture format, blending modes, translucency, edge marking, fog) on engine A's BG0 |
 | Everything else | Planned |
 
 ## Building
