@@ -71,7 +71,7 @@ fn breakpoint_to_wire(b: &Breakpoint) -> cdp::Breakpoint {
         cpu: cpu.into(),
         address: Some(cdp::Address { space: space.into(), address: u64::from(b.address) }),
         length: u64::from(b.length),
-        condition: String::new(),
+        condition: b.condition.clone(),
         action: match b.action {
             Action::Pause => cdp::BreakpointAction::Pause,
             Action::Log => cdp::BreakpointAction::Log,
@@ -94,9 +94,6 @@ fn breakpoint_from_wire(b: cdp::Breakpoint) -> Result<Breakpoint, Status> {
         Ok(cdp::BreakpointKind::Access) => Kind::Access,
         Err(_) => return Err(Status::invalid_argument("unknown breakpoint kind")),
     };
-    if !b.condition.is_empty() {
-        return Err(Status::unimplemented("breakpoint conditions are not available yet"));
-    }
     let address = b.address.unwrap_or_default();
     let cpu = if !b.cpu.is_empty() {
         Some(cpu(&b.cpu)?)
@@ -123,6 +120,7 @@ fn breakpoint_from_wire(b: cdp::Breakpoint) -> Result<Breakpoint, Status> {
         temporary: b.temporary,
         hits: 0,
         hit_target: b.hit_target,
+        condition: b.condition,
         action: match cdp::BreakpointAction::try_from(b.action) {
             Ok(cdp::BreakpointAction::Log) => Action::Log,
             _ => Action::Pause,

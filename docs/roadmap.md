@@ -15,7 +15,7 @@
 | Test ROM toolchain (`tools/testroms`) | ✅ Done | clang + ld.lld, as in PX86-NintendoDS; `systest` checks IRQs, timers, DMA, IPC, maths, HLE SWIs, cartridge reads |
 | 2D engines | ✅ Done | Every BG mode (text, affine, extended, bitmaps, large bitmap), sprites (normal, affine, bitmap, OBJ window), windows, blending, mosaic on text BGs, master brightness, VRAM display mode; `nds run --screenshot`. Display capture, the main-memory FIFO and sprite mosaic are not done |
 | CPU speed | ⏳ | About 8 ns per instruction: two CPUs in busy loops run at ~70 fps. Profile and speed up the step loop and bus dispatch |
-| Debugger engine + gRPC debug server | ✅ Done | The Console Debug Protocol for Code Designer Studio (`nds run --debug-server`): execution control, breakpoints, watchpoints, memory, registers, disassembly, frames, input. `nds mcp` serves debugger tools to AI assistants. Conditions, step out and scans next; see `codedesigner-plugin.md` |
+| Debugger engine + gRPC debug server | ✅ Done | The Console Debug Protocol for Code Designer Studio (`nds run --debug-server`): execution control, breakpoints, watchpoints, memory, registers, disassembly, frames, input. Conditions, step out, call stacks. `nds mcp` serves debugger tools to AI assistants. Memory scans and snapshots next; see `codedesigner-plugin.md` |
 | Window frontend, input, touch | ⏳ | |
 | Cartridge protocol, saves | ⏳ | |
 | 3D engine | ⏳ | |
