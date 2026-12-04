@@ -36,6 +36,7 @@ use nds_video::{Engine, Gpu3d, Memory, vram::Vram};
 
 use crate::{
     cart::Slot,
+    debug_output::{self, DebugOutput, port},
     dma::{Dma, Timing},
     ipc::Ipc,
     irq::{Irq, source},
@@ -180,6 +181,8 @@ pub struct Hardware {
     powcnt2: u16,
     /// The ARM7 asked to halt through HALTCNT; the run loop applies it.
     pub(crate) halt7: bool,
+    /// The emulator debug ports' text (`0x04FF_FA00`).
+    pub debug_output: DebugOutput,
     /// The time the running CPU's batch of instructions started at.
     pub(crate) run_start: u64,
     /// The running CPU touched I/O: its batch ends after the instruction,
@@ -237,6 +240,7 @@ impl Hardware {
             powcnt1: 0,
             powcnt2: 0,
             halt7: false,
+            debug_output: DebugOutput::default(),
             run_start: 0,
             io_touched: false,
             tcm: TcmMap::default(),
@@ -665,6 +669,7 @@ impl Hardware {
                 None => load::<N>(&self.arm7_wram, (addr & 0xFFFF) as usize),
             },
             0x08 => self.io_read::<N>(ARM7, addr),
+            0x09 if addr >= port::ID => self.io_read::<N>(ARM7, addr),
             0x0C..=0x0D => match N {
                 1 => self.vram.cpu_read8(addr, true).into(),
                 2 => self.vram.cpu_read16(addr, true).into(),
@@ -697,12 +702,55 @@ impl Hardware {
                 None => store::<N>(&mut self.arm7_wram, (addr & 0xFFFF) as usize, value),
             },
             0x08 => self.io_write::<N>(ARM7, addr, value),
+            0x09 if addr >= port::ID => self.io_write::<N>(ARM7, addr, value),
             0x0C..=0x0D => match N {
                 1 => self.vram.cpu_write8(addr, true, value as u8),
                 2 => self.vram.cpu_write16(addr, true, value as u16),
                 _ => self.vram.cpu_write32(addr, true, value),
             },
             _ => {}
+        }
+    }
+
+    // ── Debug ports ─────────────────────────────────────────────────────
+
+    /// CPU `cpu`'s clock cycles so far (the ARM7 runs at half the ARM9's
+    /// clock).
+    pub(crate) fn cpu_clocks(&self, cpu: usize) -> u64 {
+        let now = self.scheduler.now();
+        if cpu == ARM9 { now } else { now / 2 }
+    }
+
+    /// A write to the debug ports (see [`debug_output`]). The string ports
+    /// take a whole word: the string's address.
+    fn debug_port_write(&mut self, cpu: usize, addr: u32, value: u32, mask: u32) {
+        let frame = self.lcd.frames;
+        if addr == port::CHAR {
+            let byte = (value >> (mask.trailing_zeros() & !7)) as u8;
+            self.debug_output.print(cpu, frame, &char::from(byte).to_string());
+            return;
+        }
+        if mask != 0xFFFF_FFFF {
+            return;
+        }
+        let text = debug_output::read_string(|at| self.peek8(cpu, at), value);
+        match addr {
+            port::STRING => self.debug_output.print(cpu, frame, &text),
+            port::STRING_PARAMS => self.debug_output.print_later(cpu, text),
+            port::STRING_LINE => self.debug_output.print_later(cpu, text + "\n"),
+            _ => {}
+        }
+    }
+
+    /// A byte of CPU `cpu`'s memory, read without side effects: I/O reads
+    /// as 0.
+    fn peek8(&mut self, cpu: usize, addr: u32) -> u8 {
+        if addr >> 24 == 0x04 {
+            0
+        } else if cpu == ARM9 {
+            self.read9::<1>(addr) as u8
+        } else {
+            self.read7::<1>(addr) as u8
         }
     }
 
@@ -729,6 +777,9 @@ impl Hardware {
     fn io_read32(&mut self, cpu: usize, addr: u32) -> u32 {
         let arm9 = cpu == ARM9;
         match addr {
+            port::ID..=0x04FF_FA0C => DebugOutput::id_word(addr - port::ID),
+            port::CLOCKS => self.cpu_clocks(cpu) as u32,
+            0x04FF_FA24 => (self.cpu_clocks(cpu) >> 32) as u32,
             0x0400_0004 => u32::from(self.lcd.status(cpu)) | u32::from(self.lcd.vcount) << 16,
             0x0400_0060 if arm9 => self.gpu3d.disp3dcnt().into(),
             0x0400_0000..=0x0400_006C if arm9 => self.engines[0].read32(addr),
@@ -826,6 +877,7 @@ impl Hardware {
         let low = mask & 0xFFFF != 0;
         let high = mask & 0xFFFF_0000 != 0;
         match addr {
+            port::STRING..=port::CHAR => self.debug_port_write(cpu, addr, value, mask),
             0x0400_0004 => {
                 if low {
                     let status = merge16(self.lcd.dispstat[cpu], value, mask);
