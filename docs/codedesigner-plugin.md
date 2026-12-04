@@ -1,57 +1,67 @@
-# Code Designer Studio integration (plan)
+# Code Designer Studio integration
 
-Code Designer Studio debugs Ps2Emulator through `crates/debug-server`, a
-gRPC server the emulator only starts when asked (`--debug-server <addr>`),
-described by `proto/ps2debug.proto`. The DS emulator gets the same thing,
-and Studio gets a DS feature that talks to it.
+Code Designer Studio drives every emulator through one protocol, the
+**Console Debug Protocol** (CDP, gRPC package `consoledbg.v1`), and learns
+each console from a **console pack** (`packs/<console>/console.json` in
+Studio): which emulators run it and how to launch them. CDP is
+self-describing: `Target.Describe` lists the CPUs and their registers, the
+memory spaces, screens, controls and which optional features the emulator
+has, so Studio needs no DS-specific code to debug the DS.
 
-## In this repository
+So this emulator serves CDP, exactly as Ps2Emulator does, and Studio's DS
+pack lists it as an emulator.
 
-1. **`crates/debug`** — the debugger engine, no networking: pause/resume/step
-   per CPU (ARM9, ARM7, or both in lockstep), breakpoints (execute, with
-   conditions and hit counts) and watchpoints (read/write ranges), memory
-   access by address space without side effects, registers (R0–R15, CPSR,
-   banked registers, SPSRs, CP15), disassembly (ARM and Thumb), symbols.
-   It costs nothing when no debugger is attached: the CPU loop checks one
-   flag, as in Ps2Emulator.
-2. **`proto/ndsdebug.proto`** — package `ndsdebug.v1`, shaped like
-   `ps2debug.v1` so Studio can reuse its client code: the same services
-   (`Session` with Hello/Status/Events, `Execution`, `Points`, `Memory`,
-   `Registers`, `Disassembly`, `Media` for frames and screenshots,
-   `Symbols`, `Search` for memory scans, `Patches` for cheats, `Input`).
-   What differs is the DS:
-   - CPUs: `CPU_ARM9`, `CPU_ARM7` on every execution, point and register
-     call.
-   - Address spaces: `ARM9_BUS`, `ARM7_BUS` (as each CPU sees memory),
-     `MAIN_RAM`, `SHARED_WRAM`, `ARM7_WRAM`, `ITCM`, `DTCM`, `VRAM_A`…`VRAM_I`,
-     `PALETTE`, `OAM`, `BIOS9`, `BIOS7`, `FIRMWARE`, `CART_ROM`, `CART_SAVE`.
-   - Registers: the ARM register file per mode, CPSR/SPSR flags, Thumb state.
-   - Media: both screens (top and bottom, or one 256×384 image), touch input.
-   - Files: NitroFS listing and file reads from the cartridge (`nds-cart`).
-3. **`crates/debug-server`** — tonic/prost server, loopback by default.
-4. **`crates/mcp`** — `nds mcp`, so an assistant can drive the debugger too.
+## In this repository (done)
+
+- **`crates/debug`** (`nds-debug`): the debugger engine, no networking.
+  - Execution: pause, resume, step and step over per CPU (the other CPU
+    keeps pace), run to an address, frame advance.
+  - Execution breakpoints per CPU, pausing or logging, with hit targets
+    and temporary breakpoints.
+  - Memory spaces: `arm9` and `arm7` (each CPU's bus), `main-ram`,
+    `shared-wram`, `arm7-wram`, `itcm`, `dtcm`, `vram` (banks A–I),
+    `palette`, `oam`, `bios9`, `bios7`, `cart-rom`. Reads can peek (the
+    FIFO registers that pop are skipped).
+  - Registers by name, CPSR/SPSR with their fields, the ARM9's CP15.
+  - Disassembly with control flow and branch targets.
+
+  It costs nothing while nothing is armed: the console then runs its
+  plain loop. Armed, slices go through a probe that checks each
+  instruction (`Nds::run_slice_probed`); a stop leaves the slice to be
+  finished later, so debugging changes no timing.
+- **`crates/debug-server`** (`nds-debug-server`): CDP over tonic/prost
+  (protox compiles `proto/consoledbg/v1`, a copy of the
+  console-debug-protocol repository's files, so no `protoc` is needed).
+  It serves Target, Session, Execution, Breakpoints, Memory, Registers,
+  Code, Media (screenshots and frame streams of both screens, RGBA8 or
+  PNG) and Input (the buttons). Requests become jobs that the emulation
+  thread runs between slices; the console has one owner and no locks.
+- **`nds run game.nds --debug-server <port | address:port> [--port-file f]`**:
+  the game runs in real time under the server until stopped; a bare port
+  listens on 127.0.0.1 (0 picks one). `--port-file` writes
+  `{"port":…,"pid":…,"protocol":"1.0","emulator":"NdsEmulator","services":["consoledbg.v1"]}`,
+  which is how Studio finds the port. The `debug-server` cargo feature
+  (on by default) builds it.
+
+Capabilities claimed in `Describe`: `breakpoints.exec`, `breakpoints.log`,
+`execution.step-over`, `execution.run-to`, `execution.frame-advance`,
+`execution.reset`, `memory.peek`, `code.disassemble`, `input.inject`,
+`media.frames.png`. Methods for what is missing answer UNIMPLEMENTED.
 
 ## In Code Designer Studio
 
-A new feature folder, `web/src/contrib/nds/` (plus a host route in
-`server/src/emulators/` to install and start the emulator), that only uses
-the `platform/` registries, as the rules there require:
+`packs/nds/console.json` lists NdsEmulator as an emulator, launched as
+`nds run ${game} --debug-server 0 --port-file ${portFile}`. The workbench's
+console features (Run and Debug, memory, disassembly, screens) then work
+on the DS as they do on the PS2.
 
-- A **Run and Debug** view container for the DS: CPU selector (ARM9/ARM7),
-  registers, call stack, breakpoints and watchpoints.
-- **Memory** editors per address space (the existing hex view), a VRAM
-  bank viewer, a NitroFS browser.
-- A **disassembly** editor with ARM/Thumb switching and the Code Designer
-  assembler for patching.
-- A **screens** view (top + bottom, touch by mouse).
-- Commands and keybindings with VS Code's debug ids (`workbench.action.debug.pause`,
-  F5/F10/F11...).
+## Next
 
-## Order
-
-1. ARM + Thumb interpreter, disassembler, system crate, direct boot (the
-   emulator has to run code before there is anything to debug).
-2. `nds-debug` and `ndsdebug.proto` v1 (session, execution, points, memory,
-   registers, disassembly, screenshots).
-3. The Studio feature on top of v1.
-4. Scans, patches, symbols, traces, the MCP server.
+1. Watchpoints (read/write/access) and breakpoint conditions: a bus hook
+   on the probed path, as Ps2Emulator's.
+2. Step out, call stacks.
+3. Memory watches, scans and snapshots (`Search`, `Snapshots`), cheats.
+4. `Storage` for the cartridge's save memory once backup memory is
+   emulated; touch input once the SPI bus is.
+5. The assembler (`Code.Assemble`) and `crates/mcp` (`nds mcp`), a CDP
+   client, so an assistant can drive the debugger too.

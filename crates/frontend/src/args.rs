@@ -1,6 +1,8 @@
 //! Command-line parsing. Hand-written: the commands are few and a parser
 //! dependency would cost more build time than it saves.
 
+use std::net::SocketAddr;
+
 /// What `nds` was asked to do.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Command {
@@ -28,10 +30,15 @@ pub(crate) enum Command {
     Run {
         /// The `.nds` image.
         rom: String,
-        /// How many frames.
-        frames: u64,
+        /// How many frames (`None`: 60, or until stopped with a debug
+        /// server).
+        frames: Option<u64>,
         /// Save both screens (top above bottom) as a PNG here at the end.
         screenshot: Option<String>,
+        /// Serve the debug server here.
+        debug_server: Option<SocketAddr>,
+        /// With a debug server: write where it listens here.
+        port_file: Option<String>,
     },
 }
 
@@ -43,9 +50,17 @@ usage:
                                   disassemble the ARM9 (or ARM7) binary from its
                                   entry point (default 32 instructions)
   nds run <game.nds> [--frames N] [--screenshot out.png]
+          [--debug-server <port | address:port> [--port-file <path>]]
                                   direct-boot the game and run N frames headless
                                   (default 60), print both CPUs' state and save
-                                  both screens as a 256x384 PNG
+                                  both screens as a 256x384 PNG.
+                                  --debug-server serves the Console Debug
+                                  Protocol (gRPC) for Code Designer Studio and
+                                  other debuggers; a bare port listens on
+                                  127.0.0.1 (0 picks a free one). The game then
+                                  runs in real time until stopped (or N frames).
+                                  --port-file writes the port and process id
+                                  there (JSON) once listening
   nds help                        this text";
 
 /// Parses the arguments after the program name.
@@ -88,8 +103,10 @@ pub(crate) fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, S
         }
         "run" => {
             let mut rom = None;
-            let mut frames = 60;
+            let mut frames = None;
             let mut screenshot = None;
+            let mut debug_server = None;
+            let mut port_file = None;
             while let Some(arg) = args.next() {
                 match arg.as_str() {
                     "--screenshot" => {
@@ -97,7 +114,16 @@ pub(crate) fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, S
                     }
                     "--frames" => {
                         let value = args.next().ok_or("--frames needs a number")?;
-                        frames = value.parse().map_err(|_| format!("bad frame count {value}"))?;
+                        let count =
+                            value.parse().map_err(|_| format!("bad frame count {value}"))?;
+                        frames = Some(count);
+                    }
+                    "--debug-server" => {
+                        let value = args.next().ok_or("--debug-server needs a port")?;
+                        debug_server = Some(server_address(&value)?);
+                    }
+                    "--port-file" => {
+                        port_file = Some(args.next().ok_or("--port-file needs a file name")?);
                     }
                     flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
                     _ if rom.is_some() => return Err(format!("unexpected argument {arg}")),
@@ -105,15 +131,27 @@ pub(crate) fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, S
                 }
             }
             let rom = rom.ok_or("run needs a ROM image")?;
-            Ok(Command::Run { rom, frames, screenshot })
+            if port_file.is_some() && debug_server.is_none() {
+                return Err("--port-file works with --debug-server".into());
+            }
+            Ok(Command::Run { rom, frames, screenshot, debug_server, port_file })
         }
         other => Err(format!("unknown command {other}")),
     }
 }
 
+/// A `--debug-server` value: a port on the loopback interface, or an
+/// address and port.
+fn server_address(text: &str) -> Result<SocketAddr, String> {
+    if let Ok(port) = text.parse::<u16>() {
+        return Ok(SocketAddr::from(([127, 0, 0, 1], port)));
+    }
+    text.parse().map_err(|_| format!("--debug-server takes a port or address:port, not `{text}`"))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Command, parse};
+    use super::{Command, SocketAddr, parse};
 
     fn parse_str(s: &str) -> Result<Command, String> {
         parse(s.split_whitespace().map(String::from))
@@ -148,16 +186,43 @@ mod tests {
             parse_str("run game.nds --frames 600 --screenshot out.png"),
             Ok(Command::Run {
                 rom: "game.nds".into(),
-                frames: 600,
-                screenshot: Some("out.png".into())
+                frames: Some(600),
+                screenshot: Some("out.png".into()),
+                debug_server: None,
+                port_file: None,
             })
         );
         assert_eq!(
             parse_str("run game.nds"),
-            Ok(Command::Run { rom: "game.nds".into(), frames: 60, screenshot: None })
+            Ok(Command::Run {
+                rom: "game.nds".into(),
+                frames: None,
+                screenshot: None,
+                debug_server: None,
+                port_file: None,
+            })
         );
         assert!(parse_str("run game.nds --screenshot").is_err());
         assert!(parse_str("run --frames 5").is_err());
+    }
+
+    #[test]
+    fn parses_debug_server() {
+        let Ok(Command::Run { debug_server, port_file, .. }) =
+            parse_str("run game.nds --debug-server 0 --port-file p.json")
+        else {
+            panic!()
+        };
+        assert_eq!(debug_server, Some(SocketAddr::from(([127, 0, 0, 1], 0))));
+        assert_eq!(port_file.as_deref(), Some("p.json"));
+        let Ok(Command::Run { debug_server, .. }) =
+            parse_str("run game.nds --debug-server 0.0.0.0:28200")
+        else {
+            panic!()
+        };
+        assert_eq!(debug_server, Some(SocketAddr::from(([0, 0, 0, 0], 28200))));
+        assert!(parse_str("run game.nds --port-file p.json").is_err());
+        assert!(parse_str("run game.nds --debug-server nowhere").is_err());
     }
 
     #[test]

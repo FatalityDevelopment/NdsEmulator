@@ -16,9 +16,12 @@ for the full plan; ✱ = exists today):
   sound. `crates/wifi` — the wireless hardware.
 - `crates/debug` ✱ — `nds-debug`: the debugger engine for remote
   debuggers (pause/step/run-to/frame advance, breakpoints, memory spaces,
-  registers, disassembly with control flow); `crates/debug-server` — its
-  opt-in gRPC server, which Code Designer Studio talks to; `crates/mcp` —
-  the emulator MCP server (`nds mcp`), a client of that server.
+  registers, disassembly with control flow); `crates/debug-server` ✱ —
+  `nds-debug-server`: its opt-in gRPC server speaking the Console Debug
+  Protocol (`proto/consoledbg/v1`, a copy of the console-debug-protocol
+  repository's files; change them there first), which Code Designer
+  Studio drives every emulator with; `crates/mcp` — the emulator MCP
+  server (`nds mcp`), a client of that server.
 - `crates/frontend` ✱ — the `nds` CLI.
 
 No crate may use `unsafe` (`unsafe_code = "forbid"` workspace-wide). A
@@ -69,6 +72,7 @@ cargo test --workspace
 cargo run --release -p nds -- info game.nds [--files]
 cargo run --release -p nds -- disasm game.nds [--arm7] [--thumb] [--count N]
 cargo run --release -p nds -- run game.nds [--frames N] [--screenshot out.png]
+cargo run --release -p nds -- run game.nds --debug-server 0 --port-file port.json
 scripts/disasm-roundtrip.py arm 9    # disassembler vs llvm-mc (arm|thumb, 7|9)
 tools/testroms/build.sh              # rebuild tests/roms/*.nds (clang, ld.lld, llvm-objcopy, python3)
 ```

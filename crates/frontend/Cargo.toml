@@ -11,7 +11,14 @@ repository.workspace = true
 nds-arm = { path = "../arm" }
 nds-cart = { path = "../cart" }
 nds-debug = { path = "../debug" }
+nds-debug-server = { path = "../debug-server", optional = true }
 nds-system = { path = "../system" }
+
+[features]
+default = ["debug-server"]
+# The debug server (`--debug-server`). Without it no networking code is
+# built.
+debug-server = ["dep:nds-debug-server"]
 
 [lints]
 workspace = true

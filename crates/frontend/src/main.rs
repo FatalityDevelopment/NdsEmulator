@@ -1,6 +1,7 @@
 //! `nds`: command-line frontend for the Nintendo DS emulator.
 
 mod args;
+mod debugging;
 
 use std::process::ExitCode;
 
@@ -25,7 +26,9 @@ fn main() -> ExitCode {
         }
         Command::Info { rom, files } => info(&rom, files),
         Command::Disasm { rom, arm7, thumb, count } => disasm(&rom, arm7, thumb, count),
-        Command::Run { rom, frames, screenshot } => run(&rom, frames, screenshot.as_deref()),
+        Command::Run { rom, frames, screenshot, debug_server, port_file } => {
+            run(&rom, frames, screenshot.as_deref(), debug_server, port_file.as_deref())
+        }
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -36,18 +39,32 @@ fn main() -> ExitCode {
     }
 }
 
-/// `nds run`: direct-boots the game, runs `frames` frames and prints
-/// where both CPUs are and how fast the emulation went; optionally saves
-/// both screens as a PNG.
-fn run(path: &str, frames: u64, screenshot: Option<&str>) -> Result<(), String> {
+/// `nds run`: direct-boots the game, runs `frames` frames (as fast as it
+/// can, or in real time under a debug server) and prints where both CPUs
+/// are and how fast the emulation went; optionally saves both screens as
+/// a PNG.
+fn run(
+    path: &str,
+    frames: Option<u64>,
+    screenshot: Option<&str>,
+    debug_server: Option<std::net::SocketAddr>,
+    port_file: Option<&str>,
+) -> Result<(), String> {
     let data = std::fs::read(path).map_err(|e| format!("reading {path}: {e}"))?;
     let rom = Rom::new(data).map_err(|e| format!("{path}: {e}"))?;
-    let mut nds = Nds::new();
-    nds.direct_boot(&rom);
     let start = std::time::Instant::now();
-    for _ in 0..frames {
-        nds.run_frame();
-    }
+    let (nds, frames) = match debug_server {
+        Some(addr) => debugging::run(rom, path, frames, addr, port_file)?,
+        None => {
+            let frames = frames.unwrap_or(60);
+            let mut nds = Nds::new();
+            nds.direct_boot(&rom);
+            for _ in 0..frames {
+                nds.run_frame();
+            }
+            (nds, frames)
+        }
+    };
     let elapsed = start.elapsed().as_secs_f64();
     println!(
         "Ran {frames} frames in {elapsed:.2} s ({:.1} fps)",
