@@ -182,6 +182,9 @@ pub struct Backup {
     detection: Detection,
     /// Set when the contents changed; the host clears it once saved.
     pub dirty: bool,
+    /// Counts changes to the contents, so a host can wait for a save to
+    /// finish before writing it out.
+    pub changes: u64,
 }
 
 impl fmt::Debug for Backup {
@@ -211,6 +214,7 @@ impl Backup {
             status: 0,
             detection: Detection::default(),
             dirty: false,
+            changes: 0,
         };
         if let Some(save_type) = save_type {
             backup.set_type(save_type);
@@ -334,6 +338,7 @@ impl Backup {
                     let page = save_type.page();
                     self.address = (self.address & !(page - 1)) | (self.address + 1) & (page - 1);
                     self.dirty = true;
+                    self.changes += 1;
                 }
                 0xFF
             }
@@ -362,6 +367,7 @@ impl Backup {
         let end = (at + size).min(self.data.len());
         self.data[at..end].fill(0xFF);
         self.dirty = true;
+        self.changes += 1;
     }
 
     /// The chip select went high: the command ends, and a write or erase

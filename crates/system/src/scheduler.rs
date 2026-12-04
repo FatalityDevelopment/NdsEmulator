@@ -21,6 +21,8 @@ pub enum Event {
     Timer7(u8),
     /// The sound processor makes an output sample.
     Sound,
+    /// The cartridge has the next word of a ROM transfer ready.
+    CartWord,
 }
 
 /// Pending events, at most one of each kind. The list is short (a handful
