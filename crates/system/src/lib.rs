@@ -15,6 +15,7 @@ mod bios;
 mod boot;
 mod bus;
 pub mod cart;
+pub mod debug_output;
 pub mod dma;
 pub mod firmware;
 mod hle;

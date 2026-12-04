@@ -20,6 +20,7 @@ use nds_arm::{Arm, Bus, Mode, Model};
 
 use crate::{
     bus::{ARM7, ARM9, Arm7Bus, Arm9Bus, Hardware},
+    debug_output::{Context, DebugLine},
     hle::Hle,
     scheduler::Scheduler,
 };
@@ -319,6 +320,7 @@ impl Nds {
             self.hw.io_touched = false;
             let ran = self.arm9.run(&mut Arm9Bus(&mut self.hw), end - self.time[ARM9]);
             self.time[ARM9] += ran;
+            self.debug_registers(ARM9);
             if self.arm9.pc() == self.arm9.vector_base() + SWI_VECTOR && in_supervisor(&self.arm9) {
                 self.hle_swi9();
             }
@@ -342,6 +344,7 @@ impl Nds {
             let ran =
                 self.arm7.run(&mut Arm7Bus(&mut self.hw), (end - self.time[ARM7]).div_ceil(2));
             self.time[ARM7] += ran * 2;
+            self.debug_registers(ARM7);
             if self.arm7.pc() == SWI_VECTOR && in_supervisor(&self.arm7) {
                 self.hle_swi7();
             }
@@ -350,6 +353,34 @@ impl Nds {
                 self.arm7.halt();
             }
         }
+    }
+
+    /// Prints the debug-port strings CPU `cpu` wrote with `%param%`
+    /// fields, now that its instruction has run. A batch ends after any
+    /// I/O access, so that instruction is the last one: `pc` is its
+    /// address.
+    #[inline]
+    fn debug_registers(&mut self, cpu: usize) {
+        if !self.hw.debug_output.wants_registers(cpu) {
+            return;
+        }
+        let arm = if cpu == ARM9 { &self.arm9 } else { &self.arm7 };
+        let mut regs: [u32; 16] = std::array::from_fn(|i| arm.reg(i));
+        regs[15] = arm.pc().wrapping_sub(if arm.cpsr().thumb() { 2 } else { 4 });
+        let context = Context {
+            regs,
+            scanline: self.hw.lcd.vcount,
+            frame: self.hw.lcd.frames,
+            clocks: self.hw.cpu_clocks(cpu),
+        };
+        self.hw.debug_output.expand(cpu, &context);
+    }
+
+    /// Moves the lines programs printed through the emulator debug ports
+    /// (see [`debug_output`](crate::debug_output)) since the last call to
+    /// the end of `out`.
+    pub fn take_debug_output(&mut self, out: &mut Vec<DebugLine>) {
+        self.hw.debug_output.drain(out);
     }
 
     /// Runs the SWI the ARM9 just entered in the HLE BIOS.
@@ -394,6 +425,7 @@ impl Nds {
                 self.arm9.step(&mut Arm9Bus(&mut self.hw));
             }
             self.time[ARM9] += 1;
+            self.debug_registers(ARM9);
             if self.arm9.pc() == self.arm9.vector_base() + SWI_VECTOR && in_supervisor(&self.arm9) {
                 self.hle_swi9();
             }
@@ -428,6 +460,7 @@ impl Nds {
                 self.arm7.step(&mut Arm7Bus(&mut self.hw));
             }
             self.time[ARM7] += 2;
+            self.debug_registers(ARM7);
             if self.arm7.pc() == SWI_VECTOR && in_supervisor(&self.arm7) {
                 self.hle_swi7();
             }
