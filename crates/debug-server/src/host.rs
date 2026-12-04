@@ -15,7 +15,10 @@ use std::{
 };
 
 use nds_cart::Rom;
-use nds_debug::Debugger;
+use nds_debug::{
+    Debugger,
+    search::{Search, Snapshots},
+};
 use nds_system::Nds;
 use tokio::sync::{broadcast, oneshot, watch};
 use tonic::Status;
@@ -40,6 +43,10 @@ pub struct Machine {
     pub game: Option<Game>,
     /// Buttons clients hold.
     pub(crate) input: HeldInput,
+    /// The value search clients share, if one was started.
+    pub(crate) search: Option<Search>,
+    /// Copies of memory clients took.
+    pub(crate) snapshots: Snapshots,
 }
 
 impl Default for Machine {
@@ -52,7 +59,14 @@ impl Machine {
     /// A console without a game, not paused.
     #[must_use]
     pub fn new() -> Self {
-        Self { nds: Nds::new(), debugger: Debugger::new(), game: None, input: HeldInput::default() }
+        Self {
+            nds: Nds::new(),
+            debugger: Debugger::new(),
+            game: None,
+            input: HeldInput::default(),
+            search: None,
+            snapshots: Snapshots::default(),
+        }
     }
 
     /// Direct-boots `rom` (loaded from `path`) on a fresh console.

@@ -12,6 +12,7 @@
 //! - [`registers`]: each CPU's registers by name.
 //! - [`disasm`]: disassembly with control flow and branch targets.
 //! - [`stack`]: call stacks, from the functions' prologues.
+//! - [`search`]: value scans, pointer chains and memory snapshots.
 //! - [`png`]: a small PNG encoder for screenshots.
 
 mod cpu;
@@ -20,6 +21,7 @@ pub mod disasm;
 mod expr;
 pub mod png;
 pub mod registers;
+pub mod search;
 pub mod space;
 pub mod stack;
 

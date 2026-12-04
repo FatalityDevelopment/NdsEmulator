@@ -1,14 +1,15 @@
 //! The Console Debug Protocol services over the debugger engine.
 //!
 //! Served: Target, Session, Execution, Breakpoints, Memory, Registers,
-//! Code, Threads (call stacks), Media and Input. Methods for features the
-//! DS does not have yet (the assembler, audio, the touch screen) answer
-//! UNIMPLEMENTED, and Describe's capabilities leave them out so clients
-//! grey them out.
+//! Code, Threads (call stacks), Search, Snapshots, Media and Input.
+//! Methods for features the DS does not have yet (the assembler, audio,
+//! the touch screen) answer UNIMPLEMENTED, and Describe's capabilities
+//! leave them out so clients grey them out.
 
 mod debug;
 pub(crate) mod describe;
 mod media;
+mod search;
 mod threads;
 
 use std::{path::PathBuf, sync::Arc, sync::atomic::Ordering};
@@ -32,7 +33,9 @@ use crate::{
         media_server::MediaServer,
         memory_server::MemoryServer,
         registers_server::RegistersServer,
+        search_server::SearchServer,
         session_server::{Session, SessionServer},
+        snapshots_server::SnapshotsServer,
         target_server::{Target, TargetServer},
         threads_server::ThreadsServer,
     },
@@ -42,7 +45,7 @@ use crate::{
 const VERSION: &str = "1.0";
 
 /// The services served, for `Hello`.
-const SERVICES: [&str; 10] = [
+const SERVICES: [&str; 12] = [
     "consoledbg.v1.Target",
     "consoledbg.v1.Session",
     "consoledbg.v1.Execution",
@@ -51,13 +54,15 @@ const SERVICES: [&str; 10] = [
     "consoledbg.v1.Registers",
     "consoledbg.v1.Code",
     "consoledbg.v1.Threads",
+    "consoledbg.v1.Search",
+    "consoledbg.v1.Snapshots",
     "consoledbg.v1.Media",
     "consoledbg.v1.Input",
 ];
 
 /// Optional features implemented (see the protocol's capabilities.md).
 /// Every one holds for both CPUs.
-pub(crate) const CAPABILITIES: [&str; 14] = [
+pub(crate) const CAPABILITIES: [&str; 17] = [
     "breakpoints.exec",
     "breakpoints.memory",
     "breakpoints.condition",
@@ -70,6 +75,9 @@ pub(crate) const CAPABILITIES: [&str; 14] = [
     "memory.peek",
     "code.disassemble",
     "call-stack",
+    "search",
+    "snapshots",
+    "snapshots.history",
     "input.inject",
     "media.frames.png",
 ];
@@ -104,6 +112,8 @@ impl Cdp {
             .add_service(limited!(RegistersServer, self.clone()))
             .add_service(limited!(CodeServer, self.clone()))
             .add_service(limited!(ThreadsServer, self.clone()))
+            .add_service(limited!(SearchServer, self.clone()))
+            .add_service(limited!(SnapshotsServer, self.clone()))
             .add_service(limited!(MediaServer, self.clone()))
             .add_service(limited!(InputServer, self));
         routes.routes()
