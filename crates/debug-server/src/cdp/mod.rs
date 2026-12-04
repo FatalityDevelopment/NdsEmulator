@@ -65,7 +65,7 @@ const SERVICES: [&str; 13] = [
 
 /// Optional features implemented (see the protocol's capabilities.md).
 /// Every one holds for both CPUs.
-pub(crate) const CAPABILITIES: [&str; 19] = [
+pub(crate) const CAPABILITIES: [&str; 20] = [
     "breakpoints.exec",
     "breakpoints.memory",
     "breakpoints.condition",
@@ -77,6 +77,7 @@ pub(crate) const CAPABILITIES: [&str; 19] = [
     "execution.reset",
     "memory.peek",
     "code.disassemble",
+    "code.hints",
     "call-stack",
     "search",
     "snapshots",

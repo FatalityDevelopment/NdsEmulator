@@ -6,12 +6,14 @@
 //! time it calls [`crate::Server::serve`].
 
 use std::{
-    path::PathBuf,
+    io,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicU64, AtomicUsize, Ordering},
         mpsc::Sender,
     },
+    thread::JoinHandle,
 };
 
 use nds_cart::Rom;
@@ -24,6 +26,14 @@ use tokio::sync::{broadcast, oneshot, watch};
 use tonic::Status;
 
 use crate::proto::event;
+
+/// A changed save is written once the game has left it alone this long
+/// (a second): a game saves in many small writes, and a file written in
+/// the middle of them holds half a save.
+const SAVE_QUIET_FRAMES: u32 = 60;
+/// A save the game keeps changing is written this often all the same (ten
+/// seconds).
+const SAVE_LONGEST_FRAMES: u32 = 600;
 
 /// A game the console runs.
 pub struct Game {
@@ -53,6 +63,13 @@ pub struct Machine {
     pub(crate) search: Option<Search>,
     /// Copies of memory clients took.
     pub(crate) snapshots: Snapshots,
+    /// The save chip's change count when last looked at.
+    save_seen: u64,
+    /// Frames since the save last changed, and since it was last written.
+    save_quiet: u32,
+    save_unwritten: u32,
+    /// The save being written off the emulation thread.
+    save_writing: Option<JoinHandle<io::Result<()>>>,
 }
 
 impl Default for Machine {
@@ -75,6 +92,10 @@ impl Machine {
             input: HeldInput::default(),
             search: None,
             snapshots: Snapshots::default(),
+            save_seen: 0,
+            save_quiet: 0,
+            save_unwritten: 0,
+            save_writing: None,
         }
     }
 
@@ -98,16 +119,56 @@ impl Machine {
     }
 
     /// Writes the save chip to [`Machine::save_path`] if it changed since
-    /// it was last written. Returns whether it wrote.
-    pub fn flush_save(&mut self) -> std::io::Result<bool> {
+    /// it was last written, now. Returns whether it wrote.
+    pub fn flush_save(&mut self) -> io::Result<bool> {
+        self.finish_save_write()?;
         let backup = &mut self.nds.hw.slot.backup;
         let Some(path) = &self.save_path else { return Ok(false) };
         if !backup.dirty {
             return Ok(false);
         }
-        std::fs::write(path, backup.data())?;
+        write_whole(path, backup.data())?;
         backup.dirty = false;
+        self.save_unwritten = 0;
         Ok(true)
+    }
+
+    /// Called once a frame: writes a changed save once the game has
+    /// stopped changing it for a second (or every ten seconds while it
+    /// keeps on), on a thread of its own so the game does not wait for the
+    /// disk. Returns whether it started a write.
+    pub fn autosave(&mut self) -> io::Result<bool> {
+        let backup = &self.nds.hw.slot.backup;
+        let Some(path) = self.save_path.clone().filter(|_| backup.dirty) else {
+            self.save_unwritten = 0;
+            return Ok(false);
+        };
+        self.save_unwritten += 1;
+        if backup.changes == self.save_seen {
+            self.save_quiet += 1;
+        } else {
+            self.save_seen = backup.changes;
+            self.save_quiet = 0;
+        }
+        if self.save_quiet < SAVE_QUIET_FRAMES && self.save_unwritten < SAVE_LONGEST_FRAMES {
+            return Ok(false);
+        }
+        let data = backup.data().to_vec();
+        self.finish_save_write()?;
+        self.nds.hw.slot.backup.dirty = false;
+        self.save_unwritten = 0;
+        self.save_writing = Some(std::thread::spawn(move || write_whole(&path, &data)));
+        Ok(true)
+    }
+
+    /// Waits for the save being written, if any.
+    fn finish_save_write(&mut self) -> io::Result<()> {
+        match self.save_writing.take() {
+            Some(writing) => {
+                writing.join().unwrap_or_else(|_| Err(io::Error::other("the save writer failed")))
+            }
+            None => Ok(()),
+        }
     }
 
     /// Reads and boots the game at `path`.
@@ -252,6 +313,15 @@ fn stopped() -> Status {
     Status::unavailable("the emulator has stopped")
 }
 
+/// Writes `data` to `path` whole: to a new file, then renamed over the old
+/// one, so a process stopped in the middle leaves the last save as it was.
+fn write_whole(path: &Path, data: &[u8]) -> io::Result<()> {
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(".tmp");
+    std::fs::write(&temp, data)?;
+    std::fs::rename(&temp, path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::HeldInput;
@@ -266,5 +336,48 @@ mod tests {
         let mut forever = HeldInput { buttons: 1, pen: None, frames: 0 };
         forever.frame_done();
         assert_eq!(forever.buttons, 1);
+    }
+
+    #[test]
+    fn saves_are_written_once_the_game_stops_writing() {
+        use super::{Machine, SAVE_LONGEST_FRAMES, SAVE_QUIET_FRAMES};
+
+        let dir = std::env::temp_dir().join(format!("nds-autosave-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("game.sav");
+        let mut machine = Machine::new();
+        machine.nds.hw.slot.backup = nds_system::backup::Backup::with_data(vec![0; 512], None);
+        machine.save_path = Some(path.clone());
+        let write = |machine: &mut Machine, byte: u8| {
+            let backup = &mut machine.nds.hw.slot.backup;
+            backup.data_mut()[0] = byte;
+            backup.dirty = true;
+            backup.changes += 1;
+        };
+
+        // Written a second after the last change, not before.
+        for frame in 0..30 {
+            write(&mut machine, frame);
+            assert!(!machine.autosave().unwrap());
+        }
+        for _ in 0..SAVE_QUIET_FRAMES - 1 {
+            assert!(!machine.autosave().unwrap());
+        }
+        assert!(machine.autosave().unwrap());
+        assert!(!machine.autosave().unwrap(), "nothing new to write");
+        machine.flush_save().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap()[0], 29);
+
+        // A save that never settles is still written now and then.
+        let started = (0..SAVE_LONGEST_FRAMES)
+            .filter(|&frame| {
+                write(&mut machine, frame as u8);
+                machine.autosave().unwrap()
+            })
+            .count();
+        assert_eq!(started, 1);
+        machine.flush_save().unwrap();
+        assert!(!path.with_extension("sav.tmp").exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

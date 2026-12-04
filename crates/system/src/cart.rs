@@ -12,7 +12,13 @@
 //! Commands: `B7 aa aa aa aa 00 00 00` reads from address `aaaaaaaa` (reads
 //! stay inside a 4 KiB page; the secure area below 0x8000 reads from
 //! 0x8000 + (address & 0x1FF)); `B8` returns the chip ID. Anything else
-//! returns 0xFF bytes. Data is ready at once.
+//! returns 0xFF bytes.
+//!
+//! Words take the card's time: each byte 5 or 8 cycles of the 33 MHz bus
+//! (ROMCTRL bit 27), the first word after the 8 command bytes and gap 1
+//! (bits 0–12), and each 0x200-byte block after the first gap 2 (bits
+//! 16–21) more. Games load at the speed they do on a DS, which some depend
+//! on (a load spread over the frames it takes there).
 //!
 //! Reference: GBATEK "DS Cartridge Protocol", "DS Cartridge I/O Ports".
 
@@ -36,6 +42,8 @@ pub struct Slot {
     command_kind: Command,
     address: u32,
     remaining: u32,
+    /// Bytes read so far in the transfer.
+    transferred: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -96,11 +104,13 @@ impl Slot {
         }
     }
 
-    /// Writes ROMCTRL; a set bit 31 starts the command.
-    pub fn set_rom_control(&mut self, value: u32) {
+    /// Writes ROMCTRL; a set bit 31 starts the command. Returns when the
+    /// first word will be ready (call [`Slot::word_ready`] then), in
+    /// cycles of the 66 MHz clock, for a command that reads data.
+    pub fn set_rom_control(&mut self, value: u32) -> Option<u64> {
         self.rom_control = (self.rom_control & READY) | (value & !READY);
         if value & BUSY == 0 {
-            return;
+            return None;
         }
         let blocks = (value >> 24) & 7;
         self.remaining = match blocks {
@@ -118,11 +128,38 @@ impl Slot {
         if self.command_kind == Command::Read && self.address < 0x8000 {
             self.address = 0x8000 + (self.address & 0x1FF);
         }
+        self.transferred = 0;
+        self.rom_control &= !READY;
         if self.remaining == 0 {
-            self.rom_control &= !(BUSY | READY);
-        } else {
+            self.rom_control &= !BUSY;
+            return None;
+        }
+        let gap1 = u64::from(self.rom_control & 0x1FFF);
+        Some(self.byte_cycles() * (8 + gap1 + 4))
+    }
+
+    /// Cycles (66 MHz) per byte on the card bus.
+    fn byte_cycles(&self) -> u64 {
+        if self.rom_control & (1 << 27) != 0 { 16 } else { 10 }
+    }
+
+    /// The next word of the transfer is ready.
+    pub fn word_ready(&mut self) {
+        if self.remaining != 0 {
             self.rom_control |= READY;
         }
+    }
+
+    /// When the next word will be ready after one is read, in 66 MHz
+    /// cycles: four bytes, and gap 2 at a 0x200-byte block's start.
+    #[must_use]
+    pub fn word_delay(&self) -> u64 {
+        let gap2 = if self.transferred % 0x200 == 0 {
+            u64::from(self.rom_control >> 16 & 0x3F)
+        } else {
+            0
+        };
+        self.byte_cycles() * (4 + gap2)
     }
 
     /// Whether a word is waiting to be read.
@@ -151,8 +188,10 @@ impl Slot {
             Command::None | Command::Dummy => 0xFFFF_FFFF,
         };
         self.remaining -= 4;
+        self.transferred += 4;
+        self.rom_control &= !READY;
         if self.remaining == 0 {
-            self.rom_control &= !(BUSY | READY);
+            self.rom_control &= !BUSY;
             return (value, true);
         }
         (value, false)
@@ -168,10 +207,17 @@ mod tests {
         let mut slot = Slot::default();
         slot.insert((0..0x10000u32).map(|i| i as u8).collect());
         slot.command = [0xB7, 0, 0, 0x90, 0x00, 0, 0, 0];
-        slot.set_rom_control(0x8100_0000 | (1 << 24)); // 0x200 bytes
+        // 0x200 bytes at 6.7 MHz, gap 1 of 0x10 ticks, gap 2 of 0x18.
+        let first = slot.set_rom_control(0x8100_0000 | (1 << 24) | 0x18 << 16 | 0x10);
+        assert_eq!(first, Some(10 * (8 + 0x10 + 4)), "command, gap 1 and the first word");
+        assert!(!slot.data_ready(), "the card takes its time");
+        slot.word_ready();
         assert!(slot.data_ready());
         assert_eq!(slot.read_data(), (0x0302_0100, false));
+        assert!(!slot.data_ready());
+        assert_eq!(slot.word_delay(), 40, "four bytes, no gap inside a block");
         for _ in 1..127 {
+            slot.word_ready();
             slot.read_data();
         }
         assert_eq!(slot.read_data(), (0xFFFE_FDFC, true));
@@ -184,7 +230,8 @@ mod tests {
         let mut slot = Slot::default();
         slot.insert(vec![0; 3 << 20]);
         slot.command = [0xB8, 0, 0, 0, 0, 0, 0, 0];
-        slot.set_rom_control(0x8700_0000);
+        assert_eq!(slot.set_rom_control(0x8F00_0000), Some(16 * 12), "4.2 MHz");
+        slot.word_ready();
         assert_eq!(slot.read_data(), (0x02C2, true));
     }
 }

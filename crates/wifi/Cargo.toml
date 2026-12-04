@@ -1,0 +1,13 @@
+[package]
+name = "nds-wifi"
+description = "The Nintendo DS's wireless hardware for the DS emulator: the MAC registers, Wifi RAM, baseband and RF chips"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

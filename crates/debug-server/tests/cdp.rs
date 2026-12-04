@@ -156,6 +156,19 @@ async fn a_client_drives_the_console() {
         .into_inner();
     let addresses: Vec<_> = listing.instructions.iter().map(|i| i.address).collect();
     assert_eq!(addresses, [0xFFFF_0014, 0xFFFF_0018, 0xFFFF_001C]);
+    assert!(listing.instructions.iter().all(|i| i.hint.is_empty()), "hints only when asked");
+    let hinted = code
+        .disassemble(cdp::DisassembleRequest {
+            cpu: "arm9".into(),
+            count: 2,
+            before: 1,
+            hints: cdp::HintLevel::Full.into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(hinted.instructions.len(), 3);
 
     // Step into the IRQ code.
     breakpoints.remove(cdp::RemoveBreakpointRequest { id: set.id }).await.unwrap();
@@ -491,6 +504,14 @@ async fn searches_pointers_and_snapshots() {
     assert_eq!((change.before[0], change.after[0]), (0x39, 0x3E));
     let history = snapshots
         .history(cdp::SnapshotHistoryRequest { range: Some(range(0x3F_0108, 4)) })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(history.values[0].data, 12345u32.to_le_bytes());
+    // The same bytes through the ARM9's bus, at a mirror of main RAM.
+    let bus = cdp::AddressRange { space: "arm9".into(), address: 0x027F_0108, length: 4 };
+    let history = snapshots
+        .history(cdp::SnapshotHistoryRequest { range: Some(bus) })
         .await
         .unwrap()
         .into_inner();
