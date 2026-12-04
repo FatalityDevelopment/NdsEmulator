@@ -27,7 +27,7 @@ GBATEK, with PX86-NintendoDS (our C# DS emulator) as the closest reference.
 
 | Crate | Package | Contents |
 |---|---|---|
-| `arm` ✱ | `nds-arm` | `Arm`: the interpreter for both cores (`Model::Arm9` / `Model::Arm7`), the `Bus` trait, ARM and Thumb state, CP15, modes and banked registers, exceptions, halting; later the disassembler/assembler |
+| `arm` ✱ | `nds-arm` | `Arm`: the interpreter for both cores (`Model::Arm9` / `Model::Arm7`), the `Bus` trait, ARM and Thumb state, CP15, modes and banked registers, exceptions, halting, the disassembler; later an assembler |
 | `cart` ✱ | `nds-cart` | `.nds` header, CRC16, NitroFS; later the card protocol, KEY1, backup memory and save-type detection |
 | `system` | `nds-system` | `Nds`: both buses (ARM9 and ARM7 memory maps, I/O dispatch), the scheduler, IRQ, timers, DMA, IPC, maths, keypad, SPI devices, RTC, WRAM/VRAM banking, direct boot, the HLE BIOS |
 | `video` | `nds-video` | LCD timing, the 2D engines, display capture, the 3D geometry engine and rasterizer |
@@ -36,7 +36,7 @@ GBATEK, with PX86-NintendoDS (our C# DS emulator) as the closest reference.
 | `debug` | `nds-debug` | The debugger engine: execution control per CPU, breakpoints, watchpoints, memory and register access, disassembly |
 | `debug-server` | `nds-debug-server` | The opt-in gRPC server over `nds-debug` (`proto/ndsdebug.proto`) |
 | `mcp` | `nds-mcp` | The emulator MCP server (`nds mcp`), a client of the debug server |
-| `frontend` ✱ | `nds` | The CLI: `nds info` today; `nds run`, headless screenshots, the window, `--debug-server` |
+| `frontend` ✱ | `nds` | The CLI: `nds info` and `nds disasm` today; `nds run`, headless screenshots, the window, `--debug-server` |
 
 Dependencies point down the table: `system` uses `arm`, `cart`, `video`,
 `spu`, `wifi`; `debug` uses `system`; nothing below `debug-server` knows the

@@ -13,12 +13,26 @@ pub(crate) enum Command {
         /// Also list NitroFS.
         files: bool,
     },
+    /// Disassemble a CPU binary from its entry point.
+    Disasm {
+        /// The `.nds` image.
+        rom: String,
+        /// The ARM7 binary instead of the ARM9's.
+        arm7: bool,
+        /// Decode as Thumb instead of ARM.
+        thumb: bool,
+        /// How many instructions.
+        count: usize,
+    },
 }
 
 /// The usage text.
 pub(crate) const USAGE: &str = "\
 usage:
   nds info <game.nds> [--files]   print the cartridge header (and NitroFS files)
+  nds disasm <game.nds> [--arm7] [--thumb] [--count N]
+                                  disassemble the ARM9 (or ARM7) binary from its
+                                  entry point (default 32 instructions)
   nds help                        this text";
 
 /// Parses the arguments after the program name.
@@ -39,6 +53,25 @@ pub(crate) fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, S
             }
             let rom = rom.ok_or("info needs a ROM image")?;
             Ok(Command::Info { rom, files })
+        }
+        "disasm" => {
+            let mut rom = None;
+            let (mut arm7, mut thumb, mut count) = (false, false, 32);
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--arm7" => arm7 = true,
+                    "--thumb" => thumb = true,
+                    "--count" => {
+                        let value = args.next().ok_or("--count needs a number")?;
+                        count = value.parse().map_err(|_| format!("bad count {value}"))?;
+                    }
+                    flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
+                    _ if rom.is_some() => return Err(format!("unexpected argument {arg}")),
+                    _ => rom = Some(arg),
+                }
+            }
+            let rom = rom.ok_or("disasm needs a ROM image")?;
+            Ok(Command::Disasm { rom, arm7, thumb, count })
         }
         other => Err(format!("unknown command {other}")),
     }
@@ -64,6 +97,15 @@ mod tests {
     fn info_needs_a_rom() {
         assert!(parse_str("info").is_err());
         assert!(parse_str("info a.nds b.nds").is_err());
+    }
+
+    #[test]
+    fn parses_disasm() {
+        assert_eq!(
+            parse_str("disasm game.nds --arm7 --thumb --count 8"),
+            Ok(Command::Disasm { rom: "game.nds".into(), arm7: true, thumb: true, count: 8 })
+        );
+        assert!(parse_str("disasm game.nds --count").is_err());
     }
 
     #[test]

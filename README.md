@@ -13,7 +13,8 @@ hardware.
 | Component | State |
 |---|---|
 | Cartridge image | Header (title, codes, binaries, tables), CRC16 checks, NitroFS listing |
-| ARM CPU | Both cores (ARMv5TE ARM9, ARMv4T ARM7): every ARM and Thumb instruction, CP15, modes and banking, exceptions, IRQs, halting. Next: the disassembler |
+| ARM CPU | Both cores (ARMv5TE ARM9, ARMv4T ARM7): every ARM and Thumb instruction, CP15, modes and banking, exceptions, IRQs, halting |
+| Disassembler | ARM and Thumb, per core, in unified syntax (checked against llvm-mc) |
 | Everything else | Planned |
 
 ## Building
@@ -29,6 +30,8 @@ cargo test --workspace
 
 ```sh
 nds info <game.nds> [--files]    # print the cartridge header (and NitroFS files)
+nds disasm <game.nds> [--arm7] [--thumb] [--count N]
+                                 # disassemble a CPU binary from its entry point
 ```
 
 (`cargo run --release -p nds -- <args>` during development.)
