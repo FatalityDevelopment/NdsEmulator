@@ -40,6 +40,22 @@ pub(crate) enum Command {
         /// With a debug server: write where it listens here.
         port_file: Option<String>,
     },
+    /// Serve the MCP debugger tools over stdio for a running debug server.
+    Mcp {
+        /// Where the debug server is.
+        attach: Attach,
+        /// Leave out the tools that change the game's state.
+        readonly: bool,
+    },
+}
+
+/// How `nds mcp` finds the debug server.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Attach {
+    /// At this address.
+    Address(SocketAddr),
+    /// At the port `nds run --port-file` wrote here (on loopback).
+    PortFile(String),
 }
 
 /// The usage text.
@@ -61,6 +77,12 @@ usage:
                                   runs in real time until stopped (or N frames).
                                   --port-file writes the port and process id
                                   there (JSON) once listening
+  nds mcp (--attach <port | address:port> | --port-file <path>) [--readonly]
+                                  serve debugger tools for AI assistants (the
+                                  Model Context Protocol, over stdio) on a game
+                                  running under --debug-server; --readonly
+                                  leaves out the tools that write memory,
+                                  registers or buttons
   nds help                        this text";
 
 /// Parses the arguments after the program name.
@@ -136,6 +158,25 @@ pub(crate) fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, S
             }
             Ok(Command::Run { rom, frames, screenshot, debug_server, port_file })
         }
+        "mcp" => {
+            let (mut attach, mut readonly) = (None, false);
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--attach" => {
+                        let value = args.next().ok_or("--attach needs a port")?;
+                        attach = Some(Attach::Address(server_address(&value)?));
+                    }
+                    "--port-file" => {
+                        let value = args.next().ok_or("--port-file needs a file name")?;
+                        attach = Some(Attach::PortFile(value));
+                    }
+                    "--readonly" => readonly = true,
+                    other => return Err(format!("unexpected argument {other}")),
+                }
+            }
+            let attach = attach.ok_or("mcp needs --attach or --port-file")?;
+            Ok(Command::Mcp { attach, readonly })
+        }
         other => Err(format!("unknown command {other}")),
     }
 }
@@ -151,7 +192,7 @@ fn server_address(text: &str) -> Result<SocketAddr, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Command, SocketAddr, parse};
+    use super::{Attach, Command, SocketAddr, parse};
 
     fn parse_str(s: &str) -> Result<Command, String> {
         parse(s.split_whitespace().map(String::from))
@@ -223,6 +264,24 @@ mod tests {
         assert_eq!(debug_server, Some(SocketAddr::from(([0, 0, 0, 0], 28200))));
         assert!(parse_str("run game.nds --port-file p.json").is_err());
         assert!(parse_str("run game.nds --debug-server nowhere").is_err());
+    }
+
+    #[test]
+    fn parses_mcp() {
+        assert_eq!(
+            parse_str("mcp --attach 28200 --readonly"),
+            Ok(Command::Mcp {
+                attach: Attach::Address(SocketAddr::from(([127, 0, 0, 1], 28200))),
+                readonly: true,
+            })
+        );
+        assert_eq!(
+            parse_str("mcp --port-file p.json"),
+            Ok(Command::Mcp { attach: Attach::PortFile("p.json".into()), readonly: false })
+        );
+        assert!(parse_str("mcp").is_err());
+        assert!(parse_str("mcp --attach").is_err());
+        assert!(parse_str("mcp game.nds").is_err());
     }
 
     #[test]

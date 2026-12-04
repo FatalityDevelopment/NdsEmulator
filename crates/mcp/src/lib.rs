@@ -1,0 +1,794 @@
+//! The emulator's MCP server: debugger tools for AI assistants.
+//!
+//! The tools are a client of the debug server (`nds run game.nds
+//! --debug-server …`): `nds mcp --attach <address>` serves them over stdio
+//! for MCP hosts that launch a command, and adds nothing to the emulator
+//! process. They speak the Console Debug Protocol, as Code Designer Studio
+//! does, so both can debug the same game at once.
+//!
+//! Tools take addresses as text (`0x0200_0000` or decimal) and answer in
+//! text an assistant can read: hex dumps, register files, disassembly;
+//! screenshots are images.
+//!
+//! [`NdsTools::new`] with `readonly` leaves out the tools that change the
+//! game's state (memory, registers, buttons). Execution control (pause,
+//! step, breakpoints) stays: it changes when the game runs, not what it
+//! does.
+
+mod text;
+
+use std::time::Duration;
+
+use base64::Engine;
+use nds_debug_server::{
+    MAX_MESSAGE_BYTES,
+    proto::{
+        self as cdp, breakpoints_client::BreakpointsClient, code_client::CodeClient, event,
+        execution_client::ExecutionClient, input_client::InputClient, media_client::MediaClient,
+        memory_client::MemoryClient, registers_client::RegistersClient,
+        session_client::SessionClient, target_client::TargetClient,
+    },
+};
+use rmcp::{
+    ErrorData, ServerHandler, ServiceExt,
+    handler::server::{router::tool::ToolRouter, wrapper::Parameters},
+    model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig},
+    tool, tool_handler, tool_router,
+};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use tokio_stream::StreamExt;
+use tonic::transport::{Channel, Endpoint};
+
+/// Most bytes `nds_read_memory` shows.
+const MAX_DUMP: u64 = 4096;
+/// Most instructions `nds_disassemble` shows.
+const MAX_LINES: u32 = 512;
+/// How long tools that run the console wait for it to stop by default.
+const DEFAULT_WAIT_MS: u64 = 5000;
+/// Tools left out with `readonly`.
+const WRITE_TOOLS: [&str; 3] = ["nds_write_memory", "nds_set_register", "nds_press"];
+/// The registers `nds_registers` shows, in order.
+const REGISTERS: [&str; 16] = [
+    "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "sp", "lr",
+    "pc",
+];
+
+type ToolResult = Result<CallToolResult, ErrorData>;
+
+/// The tools, connected (lazily) to one debug server.
+#[derive(Clone)]
+pub struct NdsTools {
+    channel: Channel,
+    /// Where the debug server is, for error messages.
+    addr: String,
+    tool_router: ToolRouter<Self>,
+}
+
+impl std::fmt::Debug for NdsTools {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NdsTools").field("addr", &self.addr).finish_non_exhaustive()
+    }
+}
+
+/// [`serve_stdio`] on a runtime of its own, for callers without one.
+pub fn run_stdio(addr: &str, readonly: bool) -> Result<(), String> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?
+        .block_on(serve_stdio(addr, readonly))
+}
+
+/// Serves the tools over stdio until the host closes it.
+pub async fn serve_stdio(addr: &str, readonly: bool) -> Result<(), String> {
+    let tools = NdsTools::new(addr, readonly)?;
+    let running = tools.serve(rmcp::transport::stdio()).await.map_err(|e| e.to_string())?;
+    running.waiting().await.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn ok(text: impl Into<String>) -> ToolResult {
+    Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+}
+
+fn fail(text: impl Into<String>) -> ToolResult {
+    Ok(CallToolResult::error(vec![ContentBlock::text(text)]))
+}
+
+/// Turns argument errors and gRPC failures into tool errors (shown to the
+/// assistant) rather than protocol errors.
+macro_rules! tri {
+    ($self:ident, $result:expr) => {
+        match $result {
+            Ok(value) => value,
+            Err(error) => return fail($self.explain(error)),
+        }
+    };
+}
+
+/// Something a tool call can fail with.
+enum Problem {
+    Argument(String),
+    Rpc(tonic::Status),
+}
+
+impl From<String> for Problem {
+    fn from(text: String) -> Self {
+        Self::Argument(text)
+    }
+}
+
+impl From<tonic::Status> for Problem {
+    fn from(status: tonic::Status) -> Self {
+        Self::Rpc(status)
+    }
+}
+
+impl NdsTools {
+    /// Tools for the debug server at `addr` (`host:port`). Nothing connects
+    /// until a tool is called, so the emulator may start later.
+    pub fn new(addr: &str, readonly: bool) -> Result<Self, String> {
+        let channel = Endpoint::from_shared(format!("http://{addr}"))
+            .map_err(|e| format!("bad debug server address {addr}: {e}"))?
+            .connect_lazy();
+        let mut tool_router = Self::tool_router();
+        if readonly {
+            for name in WRITE_TOOLS {
+                tool_router.remove_route(name);
+            }
+        }
+        Ok(Self { channel, addr: addr.into(), tool_router })
+    }
+
+    fn explain(&self, problem: impl Into<Problem>) -> String {
+        match problem.into() {
+            Problem::Argument(text) => text,
+            Problem::Rpc(status) if status.code() == tonic::Code::Unavailable => format!(
+                "cannot reach the emulator's debug server at {}: start it with \
+                 `nds run game.nds --debug-server {}` ({})",
+                self.addr,
+                self.addr,
+                status.message()
+            ),
+            Problem::Rpc(status) => format!("{:?}: {}", status.code(), status.message()),
+        }
+    }
+
+    fn session(&self) -> SessionClient<Channel> {
+        SessionClient::new(self.channel.clone())
+    }
+
+    fn execution(&self) -> ExecutionClient<Channel> {
+        ExecutionClient::new(self.channel.clone())
+    }
+
+    fn breakpoints(&self) -> BreakpointsClient<Channel> {
+        BreakpointsClient::new(self.channel.clone())
+    }
+
+    /// Subscribes to events, runs `start`, then waits up to `wait_ms` for
+    /// the console to pause; describes where it stopped.
+    async fn run_until_paused<F>(&self, wait_ms: Option<u64>, start: F) -> Result<String, Problem>
+    where
+        F: Future<Output = Result<(), tonic::Status>>,
+    {
+        let events = self.session().events(cdp::EventsRequest { after: 0 }).await?.into_inner();
+        start.await?;
+        self.next_pause(events, wait_ms).await
+    }
+
+    /// The next pause `events` (subscribed already) report, within `wait_ms`.
+    async fn next_pause(
+        &self,
+        mut events: tonic::Streaming<cdp::Event>,
+        wait_ms: Option<u64>,
+    ) -> Result<String, Problem> {
+        let wait = Duration::from_millis(wait_ms.unwrap_or(DEFAULT_WAIT_MS));
+        let paused = tokio::time::timeout(wait, async {
+            while let Some(event) = events.next().await {
+                if let Some(event::Kind::Paused(pause)) = event?.kind {
+                    return Ok(Some(pause));
+                }
+            }
+            Ok::<_, tonic::Status>(None)
+        })
+        .await;
+        match paused {
+            Ok(Ok(Some(pause))) => Ok(describe_pause(&pause)),
+            Ok(Ok(None)) => Ok("the event stream ended before a pause".into()),
+            Ok(Err(status)) => Err(status.into()),
+            Err(_) => Ok(format!("still running after {} ms", wait.as_millis())),
+        }
+    }
+
+    /// The `gpr` and `status` registers of `cpu`.
+    async fn registers(&self, cpu: &str) -> Result<cdp::ReadRegistersReply, Problem> {
+        let request = cdp::ReadRegistersRequest {
+            cpu: cpu.into(),
+            groups: vec!["gpr".into(), "status".into()],
+        };
+        Ok(RegistersClient::new(self.channel.clone()).read(request).await?.into_inner())
+    }
+}
+
+/// Both CPUs' program counters: `arm9 02000800, arm7 037f8000`.
+fn pcs(pcs: &std::collections::HashMap<String, u64>) -> String {
+    ["arm9", "arm7"]
+        .iter()
+        .filter_map(|&cpu| pcs.get(cpu).map(|pc| format!("{cpu} {pc:08x}")))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn describe_pause(pause: &cdp::PauseInfo) -> String {
+    use cdp::PauseReason as R;
+    let id = pause.breakpoint_id.unwrap_or_default();
+    let mut why = match R::try_from(pause.reason).unwrap_or(R::Unspecified) {
+        R::Requested => "paused on request".into(),
+        R::Breakpoint => format!("{} stopped at breakpoint {id}", pause.cpu),
+        R::Watchpoint => match &pause.access {
+            Some(access) => format!(
+                "stopped by watchpoint {id}: the {} instruction at {:08x} {} {} bytes at {:08x} \
+                 (value {:x})",
+                access.cpu,
+                access.pc,
+                if access.write { "wrote" } else { "read" },
+                access.length,
+                access.address.as_ref().map_or(0, |a| a.address),
+                access.value.as_ref().and_then(|v| v.u64).unwrap_or_default()
+            ),
+            None => format!("stopped by watchpoint {id}"),
+        },
+        R::Step => format!("{} stepped", pause.cpu),
+        R::RunTo => format!("{} reached the run-to address", pause.cpu),
+        R::FrameAdvance => "frame advance done".into(),
+        R::Exception => format!("{} stopped by an exception", pause.cpu),
+        R::GameLoaded => "a game was loaded".into(),
+        R::Unspecified => "paused".into(),
+    };
+    if !pause.message.is_empty() {
+        why.push_str(&format!(" ({})", pause.message));
+    }
+    format!("{why}; pc {}", pcs(&pause.pcs))
+}
+
+fn breakpoint_line(b: &cdp::Breakpoint) -> String {
+    use cdp::BreakpointKind as K;
+    let address = b.address.as_ref().map_or(0, |a| a.address);
+    let cpu = if b.cpu.is_empty() { "either CPU" } else { b.cpu.as_str() };
+    let what = match K::try_from(b.kind).unwrap_or(K::Execute) {
+        K::Read => format!("read watchpoint on {address:08x}+{} ({cpu})", b.length),
+        K::Write => format!("write watchpoint on {address:08x}+{} ({cpu})", b.length),
+        K::Access => format!("access watchpoint on {address:08x}+{} ({cpu})", b.length),
+        _ => format!("breakpoint at {address:08x} ({cpu})"),
+    };
+    let mut notes = vec![format!("{} hits", b.hits)];
+    if b.action == cdp::BreakpointAction::Log as i32 {
+        notes.push("logs".into());
+    }
+    if b.hit_target > 0 {
+        notes.push(format!("stops from hit {}", b.hit_target));
+    }
+    if b.temporary {
+        notes.push("temporary".into());
+    }
+    if !b.enabled {
+        notes.push("disabled".into());
+    }
+    format!("{} {what}: {}", b.id, notes.join(", "))
+}
+
+// ── Arguments ───────────────────────────────────────────────────────────
+
+/// A CPU only.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CpuArgs {
+    /// `arm9` (default) or `arm7`.
+    pub cpu: Option<String>,
+}
+
+/// `nds_step`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct StepArgs {
+    /// `arm9` (default) or `arm7`; the other CPU keeps pace.
+    pub cpu: Option<String>,
+    /// `into` (default: instructions) or `over` (run a call to its return).
+    pub kind: Option<String>,
+    /// For `into`: how many instructions (default 1).
+    pub count: Option<u32>,
+}
+
+/// `nds_run_to`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RunToArgs {
+    /// `arm9` (default) or `arm7`.
+    pub cpu: Option<String>,
+    /// The address on that CPU's bus to run to (`0x...` or decimal).
+    pub address: String,
+    /// How long to wait for it, in ms (default 5000).
+    pub wait_ms: Option<u64>,
+}
+
+/// `nds_frame_advance`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct FrameArgs {
+    /// Frames to run, then pause (default 1, at most 600).
+    pub count: Option<u32>,
+}
+
+/// `nds_wait_for_pause`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct WaitArgs {
+    /// How long to wait, in ms (default 5000).
+    pub wait_ms: Option<u64>,
+}
+
+/// `nds_read_memory`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ReadArgs {
+    /// Memory space (see `nds_describe`): `arm9` (default) or `arm7` for a
+    /// CPU's bus, or a memory such as `main-ram`, `vram`, `cart-rom`.
+    pub space: Option<String>,
+    /// Offset in the space (`0x...` or decimal).
+    pub address: String,
+    /// Bytes to show (at most 4096, default 256).
+    pub length: Option<u64>,
+}
+
+/// `nds_write_memory`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct WriteArgs {
+    /// Memory space (default `arm9`).
+    pub space: Option<String>,
+    /// Offset in the space (`0x...` or decimal).
+    pub address: String,
+    /// Bytes to write as hex, e.g. `00 00 a0 e3` or `0000a0e3`.
+    pub hex: String,
+}
+
+/// `nds_set_register`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SetRegisterArgs {
+    /// `arm9` (default) or `arm7`.
+    pub cpu: Option<String>,
+    /// `r0`–`r12`, `sp`, `lr`, `pc` (or `r13`–`r15`), `cpsr`, `spsr`.
+    pub register: String,
+    /// The value (`0x...` or decimal).
+    pub value: String,
+}
+
+/// `nds_disassemble`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct DisassembleArgs {
+    /// `arm9` (default) or `arm7`.
+    pub cpu: Option<String>,
+    /// Address of the first instruction; default the CPU's PC.
+    pub address: Option<String>,
+    /// Instructions to show (at most 512, default 32).
+    pub count: Option<u32>,
+    /// Instructions to show before `address` too (default 0).
+    pub before: Option<u32>,
+    /// `arm` or `thumb`; default the CPU's current state.
+    pub isa: Option<String>,
+}
+
+/// `nds_set_breakpoint`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct BreakpointArgs {
+    /// `arm9` (default) or `arm7`.
+    pub cpu: Option<String>,
+    /// Address of the instruction on that CPU's bus.
+    pub address: String,
+    /// Stop from the nth hit on (default: the first).
+    pub hit_count: Option<u64>,
+    /// Remove it after it stops the console once.
+    pub temporary: Option<bool>,
+    /// Record each hit as an event and keep running instead of stopping.
+    pub log: Option<bool>,
+}
+
+/// `nds_set_watchpoint`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct WatchArgs {
+    /// `arm9` or `arm7`; default either CPU (then only buses' addresses
+    /// and `main-ram`).
+    pub cpu: Option<String>,
+    /// Space of `address` (default the CPU's bus, `arm9` for either).
+    pub space: Option<String>,
+    /// Start of the range.
+    pub address: String,
+    /// Bytes watched (default 4).
+    pub length: Option<u64>,
+    /// `read`, `write` (default) or `access` (either).
+    pub access: Option<String>,
+    /// Record each hit as an event and keep running instead of stopping.
+    pub log: Option<bool>,
+}
+
+/// `nds_remove_breakpoint`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct IdArgs {
+    /// Breakpoint or watchpoint id.
+    pub id: u64,
+}
+
+/// `nds_screenshot`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ScreenshotArgs {
+    /// `top`, `bottom` or `both` (default: top above bottom).
+    pub screen: Option<String>,
+}
+
+/// `nds_press`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PressArgs {
+    /// Buttons to hold: a, b, x, y, l, r, start, select, up, down, left,
+    /// right. Empty releases them all.
+    pub buttons: Vec<String>,
+    /// Frames to hold them (default 6); 0 holds until changed.
+    pub frames: Option<u32>,
+}
+
+// ── Tools ───────────────────────────────────────────────────────────────
+
+#[tool_router]
+impl NdsTools {
+    #[tool(description = "The emulated DS: game, CPUs, memory spaces (ids and sizes, for the \
+        memory tools), screens and buttons.")]
+    async fn nds_describe(&self) -> ToolResult {
+        let mut target = TargetClient::new(self.channel.clone());
+        let d = tri!(self, target.describe(cdp::DescribeRequest {}).await).into_inner();
+        let mut out = String::new();
+        if let Some(game) = &d.game {
+            out.push_str(&format!("game: {} ({}, {})\n", game.title, game.serial, game.path));
+        } else {
+            out.push_str("no game loaded\n");
+        }
+        for cpu in &d.cpus {
+            out.push_str(&format!("cpu {}: {} ({})\n", cpu.id, cpu.name, cpu.isa));
+        }
+        out.push_str("memory spaces:\n");
+        for s in &d.spaces {
+            out.push_str(&format!(
+                "  {:12} {:>10} bytes  {}{}\n",
+                s.id,
+                s.size,
+                s.name,
+                if s.writable { "" } else { " (read-only)" }
+            ));
+        }
+        let screens: Vec<_> = d.screens.iter().map(|s| s.id.as_str()).collect();
+        out.push_str(&format!("screens: {}\n", screens.join(", ")));
+        let buttons: Vec<_> = d
+            .input_ports
+            .iter()
+            .flat_map(|p| &p.devices)
+            .flat_map(|d| &d.controls)
+            .map(|c| c.id.as_str())
+            .collect();
+        out.push_str(&format!("buttons: {}\n", buttons.join(", ")));
+        out.push_str(&format!("capabilities: {}", d.capabilities.join(", ")));
+        ok(out)
+    }
+
+    #[tool(description = "Run state (running or paused, and why), frame count, both CPUs' \
+        program counters.")]
+    async fn nds_status(&self) -> ToolResult {
+        let status = tri!(self, self.session().status(cdp::StatusRequest {}).await).into_inner();
+        let state = match cdp::RunState::try_from(status.state) {
+            Ok(cdp::RunState::NoGame) => return ok("no game loaded"),
+            Ok(cdp::RunState::Paused) => match &status.pause {
+                Some(pause) => describe_pause(pause),
+                None => "paused".into(),
+            },
+            _ => "running".into(),
+        };
+        ok(format!("{state}; frame {}", status.frame))
+    }
+
+    #[tool(description = "Pause the console (both CPUs) and say where.")]
+    async fn nds_pause(&self) -> ToolResult {
+        let reply = tri!(self, self.execution().pause(cdp::PauseRequest {}).await).into_inner();
+        ok(reply.pause.as_ref().map_or_else(|| "paused".into(), describe_pause))
+    }
+
+    #[tool(description = "Resume the console.")]
+    async fn nds_resume(&self) -> ToolResult {
+        tri!(self, self.execution().resume(cdp::ResumeRequest {}).await);
+        ok("running")
+    }
+
+    #[tool(description = "Step a paused CPU (the other keeps pace): into (instructions) or \
+        over (run a call to its return). Returns where it stopped.")]
+    async fn nds_step(&self, Parameters(args): Parameters<StepArgs>) -> ToolResult {
+        let cpu = tri!(self, text::cpu(args.cpu.as_deref()));
+        let kind = match args.kind.as_deref().unwrap_or("into") {
+            "into" => cdp::StepKind::Into,
+            "over" => cdp::StepKind::Over,
+            other => return fail(format!("step kind is into or over, not `{other}`")),
+        };
+        let request =
+            cdp::StepRequest { cpu: cpu.into(), kind: kind.into(), count: args.count.unwrap_or(1) };
+        let reply = tri!(self, self.execution().step(request).await).into_inner();
+        ok(reply.pause.as_ref().map_or_else(|| "stepped".into(), describe_pause))
+    }
+
+    #[tool(description = "Resume until a CPU reaches an address (or something else stops it), \
+        waiting for the stop.")]
+    async fn nds_run_to(&self, Parameters(args): Parameters<RunToArgs>) -> ToolResult {
+        let cpu = tri!(self, text::cpu(args.cpu.as_deref()));
+        let address = u64::from(tri!(self, text::address(&args.address)));
+        let mut execution = self.execution();
+        let stopped = self
+            .run_until_paused(args.wait_ms, async move {
+                execution.run_to(cdp::RunToRequest { cpu: cpu.into(), address }).await.map(drop)
+            })
+            .await;
+        ok(tri!(self, stopped))
+    }
+
+    #[tool(description = "Run whole frames, then pause.")]
+    async fn nds_frame_advance(&self, Parameters(args): Parameters<FrameArgs>) -> ToolResult {
+        let request = cdp::FrameAdvanceRequest { count: args.count.unwrap_or(1) };
+        let reply = tri!(self, self.execution().frame_advance(request).await).into_inner();
+        ok(reply.pause.as_ref().map_or_else(|| "advanced".into(), describe_pause))
+    }
+
+    #[tool(description = "Wait for the running console to pause (a breakpoint or watchpoint \
+        firing) and say why it stopped.")]
+    async fn nds_wait_for_pause(&self, Parameters(args): Parameters<WaitArgs>) -> ToolResult {
+        // Subscribe before looking: a pause in between is then an event.
+        let mut session = self.session();
+        let events = tri!(self, session.events(cdp::EventsRequest { after: 0 }).await).into_inner();
+        let status = tri!(self, session.status(cdp::StatusRequest {}).await).into_inner();
+        if status.state == cdp::RunState::Paused as i32 {
+            let pause = status.pause.as_ref().map_or_else(|| "paused".into(), describe_pause);
+            return ok(format!("already {pause}"));
+        }
+        ok(tri!(self, self.next_pause(events, args.wait_ms).await))
+    }
+
+    #[tool(description = "Hex dump of memory (with ASCII), without side effects (reading \
+        FIFO registers does not pop them). Spaces: arm9 and arm7 (each CPU's bus, the \
+        default arm9), main-ram, shared-wram, arm7-wram, itcm, dtcm, vram, palette, oam, \
+        bios9, bios7, cart-rom.")]
+    async fn nds_read_memory(&self, Parameters(args): Parameters<ReadArgs>) -> ToolResult {
+        let space = args.space.unwrap_or_else(|| "arm9".into());
+        let address = tri!(self, text::number(&args.address));
+        let length = args.length.unwrap_or(256).min(MAX_DUMP);
+        let request = cdp::ReadMemoryRequest {
+            range: Some(cdp::AddressRange { space, address, length }),
+            peek: true,
+        };
+        let mut memory =
+            MemoryClient::new(self.channel.clone()).max_decoding_message_size(MAX_MESSAGE_BYTES);
+        let reply = tri!(self, memory.read(request).await).into_inner();
+        let mut out = text::hex_dump(address, &reply.data);
+        for span in &reply.unreadable {
+            out.push_str(&format!(
+                "(unreadable: {:08x}+{} shows as zeros)\n",
+                address + span.offset,
+                span.length
+            ));
+        }
+        ok(out)
+    }
+
+    #[tool(description = "Write bytes to memory (any space nds_read_memory takes; bus writes \
+        go through the hardware, so I/O registers act on them).")]
+    async fn nds_write_memory(&self, Parameters(args): Parameters<WriteArgs>) -> ToolResult {
+        let space = args.space.unwrap_or_else(|| "arm9".into());
+        let address = tri!(self, text::number(&args.address));
+        let data = tri!(self, text::bytes(&args.hex));
+        let length = data.len();
+        let request = cdp::WriteMemoryRequest {
+            address: Some(cdp::Address { space: space.clone(), address }),
+            data,
+        };
+        tri!(self, MemoryClient::new(self.channel.clone()).write(request).await);
+        ok(format!("wrote {length} bytes at {space}:{address:08x}"))
+    }
+
+    #[tool(description = "A CPU's registers: r0-r15 and the CPSR (flags, mode, ARM or \
+        Thumb), plus the SPSR outside User and System modes.")]
+    async fn nds_registers(&self, Parameters(args): Parameters<CpuArgs>) -> ToolResult {
+        let cpu = tri!(self, text::cpu(args.cpu.as_deref()));
+        let reply = tri!(self, self.registers(cpu).await);
+        let value = |id: &str| reply.values.get(id).and_then(|v| v.u64).map(|v| v as u32);
+        let mut out = format!("{cpu} ({})\n", reply.isa);
+        for row in REGISTERS.chunks(4) {
+            let cells: Vec<String> = row
+                .iter()
+                .map(|&id| format!("{id:>3} {:08x}", value(id).unwrap_or_default()))
+                .collect();
+            out.push_str(&cells.join("  "));
+            out.push('\n');
+        }
+        if let Some(cpsr) = value("cpsr") {
+            out.push_str(&format!("cpsr {cpsr:08x}  {}\n", text::psr(cpsr)));
+        }
+        if let Some(spsr) = value("spsr") {
+            out.push_str(&format!("spsr {spsr:08x}  {}\n", text::psr(spsr)));
+        }
+        ok(out)
+    }
+
+    #[tool(description = "Set a register of a paused CPU. Writing pc moves execution; the \
+        CPSR's T bit switches ARM and Thumb.")]
+    async fn nds_set_register(&self, Parameters(args): Parameters<SetRegisterArgs>) -> ToolResult {
+        let cpu = tri!(self, text::cpu(args.cpu.as_deref()));
+        let value = tri!(self, text::address(&args.value));
+        let request = cdp::WriteRegisterRequest {
+            cpu: cpu.into(),
+            register: args.register.to_ascii_lowercase(),
+            value: Some(cdp::Value {
+                bytes: value.to_le_bytes().to_vec(),
+                u64: Some(u64::from(value)),
+            }),
+        };
+        tri!(self, RegistersClient::new(self.channel.clone()).write(request).await);
+        ok(format!("{cpu} {} = {value:08x}", args.register))
+    }
+
+    #[tool(description = "Disassemble ARM or Thumb code, by default from the CPU's PC in its \
+        current state. Shows each instruction's bytes, text and branch target.")]
+    async fn nds_disassemble(&self, Parameters(args): Parameters<DisassembleArgs>) -> ToolResult {
+        let cpu = tri!(self, text::cpu(args.cpu.as_deref()));
+        let address = match &args.address {
+            Some(text) => Some(cdp::Address {
+                space: cpu.into(),
+                address: u64::from(tri!(self, text::address(text))),
+            }),
+            None => None,
+        };
+        let isa = match args.isa.as_deref() {
+            None | Some("") => String::new(),
+            Some("arm") => "arm".into(),
+            Some("thumb") => "thumb".into(),
+            Some(other) => return fail(format!("isa is arm or thumb, not `{other}`")),
+        };
+        let request = cdp::DisassembleRequest {
+            cpu: cpu.into(),
+            address,
+            count: args.count.unwrap_or(32).min(MAX_LINES),
+            isa,
+            before: args.before.unwrap_or(0).min(MAX_LINES),
+            ..Default::default()
+        };
+        let listing = tri!(self, CodeClient::new(self.channel.clone()).disassemble(request).await)
+            .into_inner();
+        let lines: Vec<String> = listing
+            .instructions
+            .iter()
+            .map(|i| {
+                let bytes: String = i.bytes.iter().rev().map(|b| format!("{b:02x}")).collect();
+                let mut line = format!("{:08x}: {bytes:8}  {}", i.address, i.text);
+                if let Some(target) = i.target {
+                    line.push_str(&format!("    ; -> {target:08x}"));
+                }
+                line
+            })
+            .collect();
+        ok(lines.join("\n"))
+    }
+
+    #[tool(description = "Set an execution breakpoint on a CPU; the console pauses when it is \
+        about to run the instruction (use nds_wait_for_pause). With log it records an event \
+        and keeps running. Slows emulation while any breakpoint exists.")]
+    async fn nds_set_breakpoint(&self, Parameters(args): Parameters<BreakpointArgs>) -> ToolResult {
+        let cpu = tri!(self, text::cpu(args.cpu.as_deref()));
+        let address = u64::from(tri!(self, text::address(&args.address)));
+        let breakpoint = cdp::Breakpoint {
+            kind: cdp::BreakpointKind::Execute.into(),
+            cpu: cpu.into(),
+            address: Some(cdp::Address { space: cpu.into(), address }),
+            action: action(args.log).into(),
+            enabled: true,
+            temporary: args.temporary.unwrap_or(false),
+            hit_target: args.hit_count.unwrap_or(0),
+            ..Default::default()
+        };
+        let request = cdp::SetBreakpointRequest { breakpoint: Some(breakpoint) };
+        let set = tri!(self, self.breakpoints().set(request).await).into_inner().breakpoint;
+        ok(set.as_ref().map_or_else(|| "set".into(), breakpoint_line))
+    }
+
+    #[tool(description = "Set a watchpoint: pause (or log) after an instruction reads or \
+        writes a range. Main RAM's mirrors count as one address; DMA is not seen. Slows \
+        emulation while any watchpoint exists.")]
+    async fn nds_set_watchpoint(&self, Parameters(args): Parameters<WatchArgs>) -> ToolResult {
+        let cpu = match args.cpu.as_deref() {
+            None | Some("") => "",
+            some => tri!(self, text::cpu(some)),
+        };
+        let kind = match args.access.as_deref().unwrap_or("write") {
+            "read" => cdp::BreakpointKind::Read,
+            "write" => cdp::BreakpointKind::Write,
+            "access" | "read_write" => cdp::BreakpointKind::Access,
+            other => return fail(format!("access is read, write or access, not `{other}`")),
+        };
+        let space = args.space.unwrap_or_else(|| if cpu.is_empty() { "arm9" } else { cpu }.into());
+        let address = tri!(self, text::number(&args.address));
+        let breakpoint = cdp::Breakpoint {
+            kind: kind.into(),
+            cpu: cpu.into(),
+            address: Some(cdp::Address { space, address }),
+            length: args.length.unwrap_or(4),
+            action: action(args.log).into(),
+            enabled: true,
+            ..Default::default()
+        };
+        let request = cdp::SetBreakpointRequest { breakpoint: Some(breakpoint) };
+        let set = tri!(self, self.breakpoints().set(request).await).into_inner().breakpoint;
+        ok(set.as_ref().map_or_else(|| "set".into(), breakpoint_line))
+    }
+
+    #[tool(description = "List breakpoints and watchpoints with their hit counts.")]
+    async fn nds_list_breakpoints(&self) -> ToolResult {
+        let list = tri!(self, self.breakpoints().list(cdp::ListBreakpointsRequest {}).await)
+            .into_inner()
+            .breakpoints;
+        if list.is_empty() {
+            return ok("no breakpoints or watchpoints");
+        }
+        ok(list.iter().map(breakpoint_line).collect::<Vec<_>>().join("\n"))
+    }
+
+    #[tool(description = "Remove a breakpoint or watchpoint by id.")]
+    async fn nds_remove_breakpoint(&self, Parameters(args): Parameters<IdArgs>) -> ToolResult {
+        let request = cdp::RemoveBreakpointRequest { id: args.id };
+        tri!(self, self.breakpoints().remove(request).await);
+        ok(format!("removed {}", args.id))
+    }
+
+    #[tool(description = "A screenshot (PNG) of the top, bottom or both screens (256x192 \
+        each; both: top above bottom).")]
+    async fn nds_screenshot(&self, Parameters(args): Parameters<ScreenshotArgs>) -> ToolResult {
+        let screen = match args.screen.as_deref().unwrap_or("both") {
+            "both" | "" => String::new(),
+            screen => screen.into(),
+        };
+        let request = cdp::ScreenshotRequest { screen, format: cdp::ImageFormat::Png.into() };
+        let mut media =
+            MediaClient::new(self.channel.clone()).max_decoding_message_size(MAX_MESSAGE_BYTES);
+        let frame = tri!(self, media.screenshot(request).await).into_inner();
+        let data = base64::engine::general_purpose::STANDARD.encode(&frame.data);
+        Ok(CallToolResult::success(vec![
+            ContentBlock::text(format!("frame {}, {}x{}", frame.frame, frame.width, frame.height)),
+            ContentBlock::image(data, "image/png"),
+        ]))
+    }
+
+    #[tool(description = "Hold buttons for some frames (default 6), as a player would; an \
+        empty list releases them.")]
+    async fn nds_press(&self, Parameters(args): Parameters<PressArgs>) -> ToolResult {
+        let controls = args.buttons.iter().map(|b| (b.to_ascii_lowercase(), 1.0)).collect();
+        let frames = args.frames.unwrap_or(6);
+        let request = cdp::SetInputRequest { controls, frames, ..Default::default() };
+        tri!(self, InputClient::new(self.channel.clone()).set(request).await);
+        if args.buttons.is_empty() {
+            return ok("released");
+        }
+        ok(format!("holding {} for {frames} frames", args.buttons.join("+")))
+    }
+}
+
+fn action(log: Option<bool>) -> cdp::BreakpointAction {
+    if log.unwrap_or(false) { cdp::BreakpointAction::Log } else { cdp::BreakpointAction::Pause }
+}
+
+#[tool_handler(router = self.tool_router)]
+impl ServerHandler for NdsTools {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("nds-mcp", env!("CARGO_PKG_VERSION")))
+            .with_instructions(
+                "Debugger tools for a running Nintendo DS emulator (`nds run game.nds \
+                 --debug-server`). Two CPUs: arm9 (the game's main CPU, the default) and arm7 \
+                 (sound, Wi-Fi, touch). Addresses are text: 0x hex or decimal. nds_describe \
+                 lists the memory spaces. Breakpoints and watchpoints slow emulation while they \
+                 exist; remove them when done.",
+            )
+    }
+}

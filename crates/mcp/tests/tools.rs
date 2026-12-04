@@ -1,0 +1,181 @@
+//! The MCP tools, called by an MCP client over an in-memory pipe, driving
+//! `tests/roms/systest.nds` through a debug server on its own thread.
+
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::JoinHandle,
+    time::Duration,
+};
+
+use nds_debug_server::Session;
+use nds_mcp::NdsTools;
+use rmcp::{
+    ServiceExt,
+    model::CallToolRequestParams,
+    service::{RoleClient, RunningService},
+};
+use serde_json::{Value, json};
+
+struct Emulator {
+    addr: String,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Emulator {
+    fn start() -> Self {
+        let mut session = Session::start("127.0.0.1:0".parse().unwrap()).unwrap();
+        let rom = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/roms/systest.nds");
+        session.machine.load(rom).unwrap();
+        let addr = session.server.local_addr().to_string();
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        let thread = std::thread::spawn(move || {
+            while !flag.load(Ordering::Relaxed) {
+                session.run_frame(&flag);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+        Self { addr, stop, thread: Some(thread) }
+    }
+}
+
+impl Drop for Emulator {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            thread.join().unwrap();
+        }
+    }
+}
+
+async fn client(addr: &str, readonly: bool) -> RunningService<RoleClient, ()> {
+    let (server_io, client_io) = tokio::io::duplex(1 << 20);
+    let tools = NdsTools::new(addr, readonly).unwrap();
+    tokio::spawn(async move {
+        let running = tools.serve(server_io).await.unwrap();
+        let _ = running.waiting().await;
+    });
+    ().serve(client_io).await.unwrap()
+}
+
+/// Calls `tool`; returns its text and whether it reported an error.
+async fn call(client: &RunningService<RoleClient, ()>, tool: &str, args: Value) -> (String, bool) {
+    let Value::Object(args) = args else { panic!("arguments are an object") };
+    let result = client
+        .call_tool(CallToolRequestParams::new(tool.to_owned()).with_arguments(args))
+        .await
+        .unwrap();
+    let text = result.content.iter().filter_map(|c| c.as_text()).map(|t| t.text.clone()).collect();
+    (text, result.is_error == Some(true))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tools_drive_the_emulator() {
+    let emulator = Emulator::start();
+    let client = client(&emulator.addr, false).await;
+
+    let (status, _) = call(&client, "nds_status", json!({})).await;
+    assert!(status.starts_with("running"), "{status}");
+    let (description, _) = call(&client, "nds_describe", json!({})).await;
+    assert!(description.contains("NDST") && description.contains("main-ram"), "{description}");
+
+    // Stop on the ARM9's IRQ vector, then look around.
+    let (text, error) =
+        call(&client, "nds_set_breakpoint", json!({ "address": "0xFFFF0018" })).await;
+    assert!(!error && text.contains("breakpoint at ffff0018 (arm9)"), "{text}");
+    let (stop, _) = call(&client, "nds_wait_for_pause", json!({})).await;
+    assert!(stop.contains("breakpoint") && stop.contains("arm9 ffff0018"), "{stop}");
+    let (registers, _) = call(&client, "nds_registers", json!({})).await;
+    assert!(registers.contains(" pc ffff0018") && registers.contains("IRQ"), "{registers}");
+    let (listing, _) = call(&client, "nds_disassemble", json!({ "count": 2 })).await;
+    assert!(listing.starts_with("ffff0018: "), "{listing}");
+    let (list, _) = call(&client, "nds_list_breakpoints", json!({})).await;
+    assert!(list.contains("1 hits"), "{list}");
+    let id = list.split_whitespace().next().unwrap().to_string();
+    call(&client, "nds_remove_breakpoint", json!({ "id": id.parse::<u64>().unwrap() })).await;
+
+    let (step, _) = call(&client, "nds_step", json!({ "count": 2 })).await;
+    assert!(step.starts_with("arm9 stepped"), "{step}");
+
+    // Memory through one space and back through another.
+    let (text, error) = call(
+        &client,
+        "nds_write_memory",
+        json!({ "space": "main-ram", "address": "0x3F0000", "hex": "4e 44 53 00" }),
+    )
+    .await;
+    assert!(!error, "{text}");
+    let (dump, _) =
+        call(&client, "nds_read_memory", json!({ "address": "0x023F0000", "length": 4 })).await;
+    assert!(dump.contains("4e 44 53 00") && dump.contains("|NDS.|"), "{dump}");
+    let (text, error) =
+        call(&client, "nds_set_register", json!({ "register": "r0", "value": "0x1234" })).await;
+    assert!(!error, "{text}");
+    let (registers, _) = call(&client, "nds_registers", json!({ "cpu": "arm9" })).await;
+    assert!(registers.contains(" r0 00001234"), "{registers}");
+
+    // A write watchpoint on main RAM, by either CPU.
+    let (text, error) = call(
+        &client,
+        "nds_set_watchpoint",
+        json!({ "space": "main-ram", "address": "0", "length": 0x40_0000 }),
+    )
+    .await;
+    assert!(!error && text.contains("write watchpoint on 02000000+4194304 (either CPU)"), "{text}");
+    call(&client, "nds_resume", json!({})).await;
+    let (stop, _) = call(&client, "nds_wait_for_pause", json!({})).await;
+    assert!(stop.contains("stopped by watchpoint") && stop.contains("wrote"), "{stop}");
+
+    let (advanced, _) = call(&client, "nds_frame_advance", json!({ "count": 1 })).await;
+    assert!(advanced.contains("watchpoint") || advanced.contains("frame advance"), "{advanced}");
+
+    let (text, error) =
+        call(&client, "nds_read_memory", json!({ "space": "nope", "address": "0" })).await;
+    assert!(error && text.contains("nope"), "{text}");
+    let (text, error) = call(&client, "nds_step", json!({ "cpu": "ee" })).await;
+    assert!(error && text.contains("arm9"), "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn screenshots_input_and_readonly() {
+    let emulator = Emulator::start();
+    let client = client(&emulator.addr, true).await;
+
+    let names: Vec<String> =
+        client.list_all_tools().await.unwrap().into_iter().map(|t| t.name.into_owned()).collect();
+    assert!(names.iter().any(|n| n == "nds_read_memory"));
+    for name in ["nds_write_memory", "nds_set_register", "nds_press"] {
+        assert!(!names.iter().any(|n| n == name), "{name} left out");
+    }
+
+    let args = json!({ "screen": "bottom" });
+    let Value::Object(args) = args else { unreachable!() };
+    let result = client
+        .call_tool(CallToolRequestParams::new("nds_screenshot").with_arguments(args))
+        .await
+        .unwrap();
+    let text: String =
+        result.content.iter().filter_map(|c| c.as_text()).map(|t| t.text.clone()).collect();
+    assert!(text.ends_with("256x192"), "{text}");
+    assert!(
+        result.content.iter().any(|c| c.as_image().is_some_and(|i| i.mime_type == "image/png"))
+    );
+
+    let writer = self::client(&emulator.addr, false).await;
+    let (text, error) = call(&writer, "nds_press", json!({ "buttons": ["A", "start"] })).await;
+    assert!(!error && text == "holding A+start for 6 frames", "{text}");
+    let (text, error) = call(&writer, "nds_press", json!({ "buttons": ["cross"] })).await;
+    assert!(error && text.contains("cross"), "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_server_is_explained() {
+    let client = client("127.0.0.1:1", true).await;
+    let (text, error) = call(&client, "nds_status", json!({})).await;
+    assert!(error && text.contains("--debug-server 127.0.0.1:1"), "{text}");
+}

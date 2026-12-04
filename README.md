@@ -38,6 +38,8 @@ nds disasm <game.nds> [--arm7] [--thumb] [--count N]
 nds run <game.nds> [--frames N] [--screenshot out.png]
                                  # direct-boot and run N frames headless, print
                                  # both CPUs' registers, save both screens
+nds mcp --port-file port.json [--readonly]
+                                 # debugger tools for AI assistants (MCP, stdio)
 ```
 
 (`cargo run --release -p nds -- <args>` during development.)
@@ -50,6 +52,11 @@ protocol Code Designer Studio drives every emulator with (as Ps2Emulator
 does): pause, step, breakpoints, memory, registers, disassembly, both
 screens and the buttons. See
 [docs/codedesigner-plugin.md](docs/codedesigner-plugin.md).
+
+`nds mcp --port-file port.json` (or `--attach <port>`) serves the same
+debugger as Model Context Protocol tools over stdio, so an AI assistant can
+pause, step, set breakpoints and watchpoints, read memory and registers,
+disassemble, take screenshots and press buttons on that game.
 
 ## Legal
 

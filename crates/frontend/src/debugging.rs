@@ -1,8 +1,11 @@
-//! Running under the debug server (`nds run --debug-server`), or a stand-in
-//! refusing it when the `debug-server` feature is off. The rest of the
+//! Running under the debug server (`nds run --debug-server`) and the MCP
+//! tools (`nds mcp`), or stand-ins refusing them when the `debug-server`
+//! feature is off. The rest of the
 //! frontend uses only this module, so the feature is checked in one place.
 
 use std::net::SocketAddr;
+
+use crate::args::Attach;
 
 use nds_cart::Rom;
 use nds_system::Nds;
@@ -70,6 +73,35 @@ fn port_file_json(port: u16, pid: u32) -> String {
     )
 }
 
+/// `nds mcp`: serves the MCP tools over stdio until the host closes it.
+#[cfg(feature = "debug-server")]
+pub(crate) fn mcp(attach: &Attach, readonly: bool) -> Result<(), String> {
+    let addr = match attach {
+        Attach::Address(addr) => addr.to_string(),
+        Attach::PortFile(path) => {
+            let text = std::fs::read_to_string(path).map_err(|e| format!("reading {path}: {e}"))?;
+            let port = port_from_json(&text).ok_or_else(|| format!("{path} names no port"))?;
+            format!("127.0.0.1:{port}")
+        }
+    };
+    nds_mcp::run_stdio(&addr, readonly)
+}
+
+/// The `port` of a port file (the JSON [`port_file_json`] writes).
+#[cfg(feature = "debug-server")]
+fn port_from_json(text: &str) -> Option<u16> {
+    let rest = &text[text.find("\"port\"")? + 6..];
+    let rest = rest.trim_start().strip_prefix(':')?.trim_start();
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+/// Refuses: this build has no debug server.
+#[cfg(not(feature = "debug-server"))]
+pub(crate) fn mcp(_attach: &Attach, _readonly: bool) -> Result<(), String> {
+    Err("this nds was built without the `debug-server` feature".into())
+}
+
 /// Refuses: this build has no debug server.
 #[cfg(not(feature = "debug-server"))]
 pub(crate) fn run(
@@ -84,7 +116,7 @@ pub(crate) fn run(
 
 #[cfg(all(test, feature = "debug-server"))]
 mod tests {
-    use super::port_file_json;
+    use super::{port_file_json, port_from_json};
 
     #[test]
     fn port_files_are_json() {
@@ -92,5 +124,8 @@ mod tests {
             port_file_json(28100, 7),
             r#"{"port":28100,"pid":7,"protocol":"1.0","emulator":"NdsEmulator","services":["consoledbg.v1"]}"#
         );
+        assert_eq!(port_from_json(&port_file_json(28100, 7)), Some(28100));
+        assert_eq!(port_from_json(r#"{ "pid": 1, "port" : 5 }"#), Some(5));
+        assert_eq!(port_from_json(r#"{"pid":1}"#), None);
     }
 }
