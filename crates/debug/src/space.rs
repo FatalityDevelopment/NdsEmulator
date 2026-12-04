@@ -387,6 +387,7 @@ pub fn write(nds: &mut Nds, space: &Space, address: u64, data: &[u8]) -> usize {
                     let backup = &mut nds.hw.slot.backup;
                     backup.data_mut()[at..at + length].copy_from_slice(data);
                     backup.dirty = true;
+                    backup.changes += 1;
                 }
                 _ => return 0,
             }
