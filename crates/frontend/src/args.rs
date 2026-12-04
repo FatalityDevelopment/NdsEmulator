@@ -30,6 +30,8 @@ pub(crate) enum Command {
         rom: String,
         /// How many frames.
         frames: u64,
+        /// Save both screens (top above bottom) as a PNG here at the end.
+        screenshot: Option<String>,
     },
 }
 
@@ -40,8 +42,10 @@ usage:
   nds disasm <game.nds> [--arm7] [--thumb] [--count N]
                                   disassemble the ARM9 (or ARM7) binary from its
                                   entry point (default 32 instructions)
-  nds run <game.nds> [--frames N] direct-boot the game and run N frames headless
-                                  (default 60), then print both CPUs' state
+  nds run <game.nds> [--frames N] [--screenshot out.png]
+                                  direct-boot the game and run N frames headless
+                                  (default 60), print both CPUs' state and save
+                                  both screens as a 256x384 PNG
   nds help                        this text";
 
 /// Parses the arguments after the program name.
@@ -85,8 +89,12 @@ pub(crate) fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, S
         "run" => {
             let mut rom = None;
             let mut frames = 60;
+            let mut screenshot = None;
             while let Some(arg) = args.next() {
                 match arg.as_str() {
+                    "--screenshot" => {
+                        screenshot = Some(args.next().ok_or("--screenshot needs a file name")?);
+                    }
                     "--frames" => {
                         let value = args.next().ok_or("--frames needs a number")?;
                         frames = value.parse().map_err(|_| format!("bad frame count {value}"))?;
@@ -97,7 +105,7 @@ pub(crate) fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, S
                 }
             }
             let rom = rom.ok_or("run needs a ROM image")?;
-            Ok(Command::Run { rom, frames })
+            Ok(Command::Run { rom, frames, screenshot })
         }
         other => Err(format!("unknown command {other}")),
     }
@@ -137,13 +145,18 @@ mod tests {
     #[test]
     fn parses_run() {
         assert_eq!(
-            parse_str("run game.nds --frames 600"),
-            Ok(Command::Run { rom: "game.nds".into(), frames: 600 })
+            parse_str("run game.nds --frames 600 --screenshot out.png"),
+            Ok(Command::Run {
+                rom: "game.nds".into(),
+                frames: 600,
+                screenshot: Some("out.png".into())
+            })
         );
         assert_eq!(
             parse_str("run game.nds"),
-            Ok(Command::Run { rom: "game.nds".into(), frames: 60 })
+            Ok(Command::Run { rom: "game.nds".into(), frames: 60, screenshot: None })
         );
+        assert!(parse_str("run game.nds --screenshot").is_err());
         assert!(parse_str("run --frames 5").is_err());
     }
 

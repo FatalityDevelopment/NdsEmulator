@@ -25,4 +25,9 @@ version = "0.1.0"
 dependencies = [
  "nds-arm",
  "nds-cart",
+ "nds-video",
 ]
+
+[[package]]
+name = "nds-video"
+version = "0.1.0"

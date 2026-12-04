@@ -83,7 +83,13 @@ pub struct Vram {
     control: [u8; 9],
     /// Per region and page: the backing offsets (in pages) mapped there.
     pages: [Vec<Vec<u8>>; REGIONS],
+    /// The same as one entry per page, for the common case: the backing
+    /// page, [`UNMAPPED`] or [`OVERLAP`] (look in `pages`).
+    single: [Vec<u8>; REGIONS],
 }
+
+const UNMAPPED: u8 = 0xFF;
+const OVERLAP: u8 = 0xFE;
 
 impl Default for Vram {
     fn default() -> Self {
@@ -99,6 +105,7 @@ impl Vram {
             data: memory::zeroed(VRAM_SIZE),
             control: [0; 9],
             pages: std::array::from_fn(|r| vec![Vec::new(); REGION_PAGES[r]]),
+            single: std::array::from_fn(|r| vec![UNMAPPED; REGION_PAGES[r]]),
         }
     }
 
@@ -140,6 +147,15 @@ impl Vram {
                 self.map(bank, region, page);
             }
         }
+        for (single, pages) in self.single.iter_mut().zip(&self.pages) {
+            for (entry, banks) in single.iter_mut().zip(pages) {
+                *entry = match banks.as_slice() {
+                    [] => UNMAPPED,
+                    &[page] => page,
+                    _ => OVERLAP,
+                };
+            }
+        }
     }
 
     fn map(&mut self, bank: usize, region: Region, first_page: usize) {
@@ -179,18 +195,23 @@ impl Vram {
     /// Reads `N` bytes from a region; unmapped pages read as 0.
     #[inline]
     fn read<const N: usize>(&self, region: Region, offset: usize) -> u32 {
-        let Some(banks) = self.pages[region.index()].get(offset >> PAGE_SHIFT) else {
-            return 0;
-        };
+        let page = offset >> PAGE_SHIFT;
         let within = offset & (PAGE_SIZE - 1);
-        banks.iter().fold(0, |acc, &page| {
+        let load = |page: u8| {
             let at = usize::from(page) * PAGE_SIZE + within;
-            acc | match N {
+            match N {
                 1 => u32::from(self.data[at]),
                 2 => u32::from(read16(&self.data, at)),
                 _ => read32(&self.data, at),
             }
-        })
+        };
+        match self.single[region.index()].get(page) {
+            None | Some(&UNMAPPED) => 0,
+            Some(&OVERLAP) => {
+                self.pages[region.index()][page].iter().fold(0, |acc, &p| acc | load(p))
+            }
+            Some(&p) => load(p),
+        }
     }
 
     #[inline]
@@ -255,13 +276,32 @@ impl Vram {
         self.write::<4>(region, offset, value);
     }
 
+    /// A byte as an engine reads it from `region` (`offset` wraps at the
+    /// region's size).
+    #[inline]
+    #[must_use]
+    pub fn read8(&self, region: Region, offset: usize) -> u8 {
+        self.read::<1>(region, Self::wrap(region, offset)) as u8
+    }
+
     /// A halfword as an engine reads it from `region` (`offset` wraps at
     /// the region's size).
     #[inline]
     #[must_use]
     pub fn read16(&self, region: Region, offset: usize) -> u16 {
+        self.read::<2>(region, Self::wrap(region, offset)) as u16
+    }
+
+    /// Writes a halfword as display capture does (`offset` wraps).
+    #[inline]
+    pub fn write16(&mut self, region: Region, offset: usize, value: u16) {
+        self.write::<2>(region, Self::wrap(region, offset), value.into());
+    }
+
+    #[inline]
+    fn wrap(region: Region, offset: usize) -> usize {
         let size = REGION_PAGES[region.index()] * PAGE_SIZE;
-        self.read::<2>(region, offset % size) as u16
+        if size.is_power_of_two() { offset & (size - 1) } else { offset % size }
     }
 }
 

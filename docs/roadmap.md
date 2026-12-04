@@ -13,7 +13,8 @@
 | Direct boot + HLE BIOS | ✅ Done | Every DS SWI incl. decompression with callbacks and the sound tables; IRQs go through a tiny BIOS stub's dispatcher |
 | SPI (firmware, touch, power), RTC, backup memory | ⏳ | Direct boot writes default user settings meanwhile |
 | Test ROM toolchain (`tools/testroms`) | ✅ Done | clang + ld.lld, as in PX86-NintendoDS; `systest` checks IRQs, timers, DMA, IPC, maths, HLE SWIs, cartridge reads |
-| 2D engines | ⏳ | |
+| 2D engines | ✅ Done | Every BG mode (text, affine, extended, bitmaps, large bitmap), sprites (normal, affine, bitmap, OBJ window), windows, blending, mosaic on text BGs, master brightness, VRAM display mode; `nds run --screenshot`. Display capture, the main-memory FIFO and sprite mosaic are not done |
+| CPU speed | ⏳ | About 8 ns per instruction: two CPUs in busy loops run at ~70 fps. Profile and speed up the step loop and bus dispatch |
 | Debugger engine + gRPC debug server | ⏳ | For Code Designer Studio, see `codedesigner-plugin.md` |
 | Window frontend, input, touch | ⏳ | |
 | Cartridge protocol, saves | ⏳ | |
