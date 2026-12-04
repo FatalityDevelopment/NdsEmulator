@@ -14,7 +14,7 @@ mod memory;
 pub mod vram;
 
 pub use engine::{Engine, HEIGHT, Memory};
-pub use gpu3d::Gpu3d;
+pub use gpu3d::{Gpu3d, RENDER_LINE};
 
 /// Pixels per line.
 pub const WIDTH: usize = 256;

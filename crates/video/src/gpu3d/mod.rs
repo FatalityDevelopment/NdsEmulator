@@ -1,5 +1,5 @@
 //! The 3D engine: the geometry engine ([`geometry`]) turns commands into
-//! polygons, and at VBlank the rendering engine ([`render`]) draws the
+//! polygons, and at line [`RENDER_LINE`] (in VBlank) the rendering engine ([`render`]) draws the
 //! polygons of the last swap. The picture is engine A's BG0 during the
 //! next frame (DISPCNT bit 3).
 //!
@@ -40,6 +40,14 @@ mod texture;
 use crate::{HEIGHT, WIDTH, vram::Vram};
 use geometry::{FIFO_SIZE, Geometry};
 use render::Renderer;
+
+/// The line the rendering engine starts the next frame on. The hardware
+/// draws 48 lines ahead of the display, so the frame starts in VBlank,
+/// after the game's VBlank handler: games upload that frame's textures
+/// and palettes then (into VRAM the polygons of the swap already point
+/// at), and a frame drawn at the swap reads what was there before.
+/// Reference: melonDS (`GPU3D::VCount215`), GBATEK "DS 3D Rendering".
+pub const RENDER_LINE: u16 = 215;
 
 /// A vertex: clip coordinates (20.12), colour (6-bit channels), texture
 /// coordinates (12.4), then, once its polygon is stored, the screen
@@ -278,10 +286,16 @@ impl Gpu3d {
 
     // ── Frame ───────────────────────────────────────────────────────────
 
-    /// VBlank: a pending swap hands its polygons over, and, when the
-    /// engine is powered (`render`), they are drawn for the next frame.
-    pub fn vblank(&mut self, vram: &Vram, render: bool) {
+    /// VBlank: a pending swap hands its polygons over (they are drawn at
+    /// [`RENDER_LINE`]).
+    pub fn vblank(&mut self) {
         self.geometry.vblank();
+    }
+
+    /// Draws the polygons of the last swap for the next frame, when the
+    /// engine is powered (`render`). The system calls it at
+    /// [`RENDER_LINE`], with VRAM as the game left it after its VBlank work.
+    pub fn render(&mut self, vram: &Vram, render: bool) {
         if !render {
             return;
         }
@@ -330,7 +344,8 @@ mod tests {
             port(0x23, z);
         }
         port(0x50, 0);
-        gpu.vblank(&vram, true);
+        gpu.vblank();
+        gpu.render(&vram, true);
         let (color, alpha) = gpu.line(90);
         assert_eq!(color[128], 0x801F);
         assert_eq!(alpha[128], 31);

@@ -32,7 +32,7 @@
 
 use nds_arm::{Bus, Cp15};
 use nds_spu::Spu;
-use nds_video::{Engine, Gpu3d, Memory, vram::Vram};
+use nds_video::{Engine, Gpu3d, Memory, RENDER_LINE, vram::Vram};
 
 use crate::{
     cart::Slot,
@@ -345,9 +345,7 @@ impl Hardware {
                 if self.lcd.vcount == lcd::VISIBLE_LINES {
                     self.lcd.frames += 1;
                     self.engines.iter_mut().for_each(Engine::vblank);
-                    // POWCNT1 bits 2 and 3 power the rendering and geometry
-                    // engines.
-                    self.gpu3d.vblank(&self.vram, self.powcnt1 & 0xC == 0xC);
+                    self.gpu3d.vblank();
                     self.run_geometry_dma();
                     for cpu in [ARM9, ARM7] {
                         if self.lcd.dispstat[cpu] & (1 << 3) != 0 {
