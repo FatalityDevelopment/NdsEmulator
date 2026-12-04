@@ -34,6 +34,7 @@ pub(crate) fn run(
     let mut session = Session::start(addr).map_err(|e| format!("debug server on {addr}: {e}"))?;
     session.machine.config = config;
     session.machine.save_files = true;
+    session.server.echo_console = true;
     session.machine.boot(rom, path.into());
     let local = session.server.local_addr();
     if let Some(file) = port_file {

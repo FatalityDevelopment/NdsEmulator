@@ -3,6 +3,8 @@
 //! Decoding goes by bits 27–25 and then by the fixed bits that set the
 //! miscellaneous encodings (BX, multiplies, halfword transfers, PSR
 //! transfers, the ARMv5 DSP instructions) apart from data processing.
+//! [`crate::table`] runs that decode from a table of handlers specialized
+//! at compile time.
 //!
 //! Reference: GBATEK "ARM Opcodes" (and its subsections); ARM Architecture
 //! Reference Manual, "The ARM Instruction Set".
@@ -20,15 +22,25 @@ fn branch_offset(op: u32) -> u32 {
 
 impl Arm {
     /// Executes one ARM instruction. `pc` is its address; `r[15]` is pc + 8.
+    #[inline(always)]
     pub(crate) fn execute_arm<B: Bus>(&mut self, bus: &mut B, op: u32, pc: u32) {
         let cond = op >> 28;
-        if cond == 0xF {
-            self.unconditional(op, pc);
-            return;
+        if cond != 0xE {
+            if cond == 0xF {
+                self.unconditional(op, pc);
+                return;
+            }
+            if !self.cpsr.condition(cond) {
+                return;
+            }
         }
-        if !self.cpsr.condition(cond) {
-            return;
-        }
+        crate::table::arm::<B>(op)(self, bus, op, pc);
+    }
+
+    /// Runs an instruction whose condition passed. The table's entries
+    /// call it with their index bits constant, which folds this decode.
+    #[inline(always)]
+    pub(crate) fn decode_arm<B: Bus>(&mut self, bus: &mut B, op: u32, pc: u32) {
         match (op >> 25) & 7 {
             0b000 => self.group_000(bus, op, pc),
             0b001 => {
@@ -87,6 +99,7 @@ impl Arm {
 
     /// Bits 27–25 = 000: data processing with a register operand and the
     /// miscellaneous encodings that hide in it.
+    #[inline(always)]
     fn group_000<B: Bus>(&mut self, bus: &mut B, op: u32, pc: u32) {
         let v5 = self.v5();
         if op & 0x90 == 0x90 {

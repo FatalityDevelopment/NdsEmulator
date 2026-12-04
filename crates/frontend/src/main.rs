@@ -1,6 +1,7 @@
 //! `nds`: command-line frontend for the Nintendo DS emulator.
 
 mod args;
+mod bench;
 mod debugging;
 mod wav;
 
@@ -50,6 +51,10 @@ fn main() -> ExitCode {
             };
             run(&rom, &options)
         }
+        Command::Bench { frames } => {
+            bench::run(frames);
+            Ok(())
+        }
         Command::Mcp { attach, readonly } => debugging::mcp(&attach, readonly),
     };
     match result {
@@ -85,10 +90,16 @@ fn run(path: &str, options: &RunOptions) -> Result<(), String> {
             let mut nds = Nds::with_config(&config);
             nds.direct_boot(&rom);
             let mut audio = Vec::new();
+            let mut lines = Vec::new();
             for _ in 0..frames {
                 nds.run_frame();
                 if options.wav.is_some() {
                     nds.take_audio(&mut audio);
+                }
+                // What the game prints through the emulator debug ports.
+                nds.take_debug_output(&mut lines);
+                for line in lines.drain(..) {
+                    println!("{}", line.text);
                 }
             }
             if let Some(out) = &options.wav {

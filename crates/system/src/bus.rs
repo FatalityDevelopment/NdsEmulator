@@ -36,6 +36,7 @@ use nds_video::{Engine, Gpu3d, Memory, vram::Vram};
 
 use crate::{
     cart::Slot,
+    debug_output::{self, DebugOutput, port},
     dma::{Dma, Timing},
     ipc::Ipc,
     irq::{Irq, source},
@@ -180,6 +181,13 @@ pub struct Hardware {
     powcnt2: u16,
     /// The ARM7 asked to halt through HALTCNT; the run loop applies it.
     pub(crate) halt7: bool,
+    /// The emulator debug ports' text (`0x04FF_FA00`).
+    pub debug_output: DebugOutput,
+    /// The time the running CPU's batch of instructions started at.
+    pub(crate) run_start: u64,
+    /// The running CPU touched I/O: its batch ends after the instruction,
+    /// so the run loop sees new interrupt lines and halts.
+    pub(crate) io_touched: bool,
     tcm: TcmMap,
     /// A DMA transfer is running (it cannot see the TCMs).
     dma_active: bool,
@@ -232,6 +240,9 @@ impl Hardware {
             powcnt1: 0,
             powcnt2: 0,
             halt7: false,
+            debug_output: DebugOutput::default(),
+            run_start: 0,
+            io_touched: false,
             tcm: TcmMap::default(),
             dma_active: false,
             wram_map: [None; 2],
@@ -555,8 +566,9 @@ impl Hardware {
         if cpu == ARM9 { self.write9::<N>(addr, value) } else { self.write7::<N>(addr, value) }
     }
 
-    /// An ARM9 read of `N` bytes from an aligned address.
-    #[inline]
+    /// An ARM9 read of `N` bytes from an aligned address. The TCMs and
+    /// main RAM are inlined into the CPU; the rest is a call.
+    #[inline(always)]
     pub fn read9<const N: usize>(&mut self, addr: u32) -> u32 {
         if !self.dma_active {
             if addr < self.tcm.itcm_read_end {
@@ -567,8 +579,16 @@ impl Hardware {
                 return load::<N>(&self.dtcm, (offset & 0x3FFF) as usize);
             }
         }
+        if addr >> 24 == 0x02 {
+            return load::<N>(&self.main_ram, (addr & 0x3F_FFFF) as usize);
+        }
+        self.read9_slow::<N>(addr)
+    }
+
+    /// [`Hardware::read9`] past the TCMs and main RAM.
+    #[inline(never)]
+    fn read9_slow<const N: usize>(&mut self, addr: u32) -> u32 {
         match addr >> 24 {
-            0x02 => load::<N>(&self.main_ram, (addr & 0x3F_FFFF) as usize),
             0x03 => match self.wram_map[ARM9] {
                 Some((base, mask)) => load::<N>(&self.shared_wram, base + (addr as usize & mask)),
                 None => 0,
@@ -587,8 +607,9 @@ impl Hardware {
         }
     }
 
-    /// An ARM9 write of `N` bytes to an aligned address.
-    #[inline]
+    /// An ARM9 write of `N` bytes to an aligned address. The TCMs and
+    /// main RAM are inlined into the CPU; the rest is a call.
+    #[inline(always)]
     pub fn write9<const N: usize>(&mut self, addr: u32, value: u32) {
         if !self.dma_active {
             if addr < self.tcm.itcm_write_end {
@@ -601,8 +622,17 @@ impl Hardware {
                 return;
             }
         }
+        if addr >> 24 == 0x02 {
+            store::<N>(&mut self.main_ram, (addr & 0x3F_FFFF) as usize, value);
+            return;
+        }
+        self.write9_slow::<N>(addr, value);
+    }
+
+    /// [`Hardware::write9`] past the TCMs and main RAM.
+    #[inline(never)]
+    fn write9_slow<const N: usize>(&mut self, addr: u32, value: u32) {
         match addr >> 24 {
-            0x02 => store::<N>(&mut self.main_ram, (addr & 0x3F_FFFF) as usize, value),
             0x03 => {
                 if let Some((base, mask)) = self.wram_map[ARM9] {
                     store::<N>(&mut self.shared_wram, base + (addr as usize & mask), value);
@@ -618,18 +648,28 @@ impl Hardware {
         }
     }
 
-    /// An ARM7 read of `N` bytes from an aligned address.
-    #[inline]
+    /// An ARM7 read of `N` bytes from an aligned address. Main RAM and
+    /// ARM7 WRAM are inlined into the CPU; the rest is a call.
+    #[inline(always)]
     pub fn read7<const N: usize>(&mut self, addr: u32) -> u32 {
         match addr >> 23 {
-            0x00 if addr < BIOS7_SIZE as u32 => load::<N>(&self.bios7, addr as usize),
             0x04..=0x05 => load::<N>(&self.main_ram, (addr & 0x3F_FFFF) as usize),
+            0x07 => load::<N>(&self.arm7_wram, (addr & 0xFFFF) as usize),
+            _ => self.read7_slow::<N>(addr),
+        }
+    }
+
+    /// [`Hardware::read7`] past main RAM and ARM7 WRAM.
+    #[inline(never)]
+    fn read7_slow<const N: usize>(&mut self, addr: u32) -> u32 {
+        match addr >> 23 {
+            0x00 if addr < BIOS7_SIZE as u32 => load::<N>(&self.bios7, addr as usize),
             0x06 => match self.wram_map[ARM7] {
                 Some((base, mask)) => load::<N>(&self.shared_wram, base + (addr as usize & mask)),
                 None => load::<N>(&self.arm7_wram, (addr & 0xFFFF) as usize),
             },
-            0x07 => load::<N>(&self.arm7_wram, (addr & 0xFFFF) as usize),
             0x08 => self.io_read::<N>(ARM7, addr),
+            0x09 if addr >= port::ID => self.io_read::<N>(ARM7, addr),
             0x0C..=0x0D => match N {
                 1 => self.vram.cpu_read8(addr, true).into(),
                 2 => self.vram.cpu_read16(addr, true).into(),
@@ -640,19 +680,29 @@ impl Hardware {
         }
     }
 
-    /// An ARM7 write of `N` bytes to an aligned address.
-    #[inline]
+    /// An ARM7 write of `N` bytes to an aligned address. Main RAM and
+    /// ARM7 WRAM are inlined into the CPU; the rest is a call.
+    #[inline(always)]
     pub fn write7<const N: usize>(&mut self, addr: u32, value: u32) {
         match addr >> 23 {
             0x04..=0x05 => store::<N>(&mut self.main_ram, (addr & 0x3F_FFFF) as usize, value),
+            0x07 => store::<N>(&mut self.arm7_wram, (addr & 0xFFFF) as usize, value),
+            _ => self.write7_slow::<N>(addr, value),
+        }
+    }
+
+    /// [`Hardware::write7`] past main RAM and ARM7 WRAM.
+    #[inline(never)]
+    fn write7_slow<const N: usize>(&mut self, addr: u32, value: u32) {
+        match addr >> 23 {
             0x06 => match self.wram_map[ARM7] {
                 Some((base, mask)) => {
                     store::<N>(&mut self.shared_wram, base + (addr as usize & mask), value);
                 }
                 None => store::<N>(&mut self.arm7_wram, (addr & 0xFFFF) as usize, value),
             },
-            0x07 => store::<N>(&mut self.arm7_wram, (addr & 0xFFFF) as usize, value),
             0x08 => self.io_write::<N>(ARM7, addr, value),
+            0x09 if addr >= port::ID => self.io_write::<N>(ARM7, addr, value),
             0x0C..=0x0D => match N {
                 1 => self.vram.cpu_write8(addr, true, value as u8),
                 2 => self.vram.cpu_write16(addr, true, value as u16),
@@ -662,9 +712,52 @@ impl Hardware {
         }
     }
 
+    // ── Debug ports ─────────────────────────────────────────────────────
+
+    /// CPU `cpu`'s clock cycles so far (the ARM7 runs at half the ARM9's
+    /// clock).
+    pub(crate) fn cpu_clocks(&self, cpu: usize) -> u64 {
+        let now = self.scheduler.now();
+        if cpu == ARM9 { now } else { now / 2 }
+    }
+
+    /// A write to the debug ports (see [`debug_output`]). The string ports
+    /// take a whole word: the string's address.
+    fn debug_port_write(&mut self, cpu: usize, addr: u32, value: u32, mask: u32) {
+        let frame = self.lcd.frames;
+        if addr == port::CHAR {
+            let byte = (value >> (mask.trailing_zeros() & !7)) as u8;
+            self.debug_output.print(cpu, frame, &char::from(byte).to_string());
+            return;
+        }
+        if mask != 0xFFFF_FFFF {
+            return;
+        }
+        let text = debug_output::read_string(|at| self.peek8(cpu, at), value);
+        match addr {
+            port::STRING => self.debug_output.print(cpu, frame, &text),
+            port::STRING_PARAMS => self.debug_output.print_later(cpu, text),
+            port::STRING_LINE => self.debug_output.print_later(cpu, text + "\n"),
+            _ => {}
+        }
+    }
+
+    /// A byte of CPU `cpu`'s memory, read without side effects: I/O reads
+    /// as 0.
+    fn peek8(&mut self, cpu: usize, addr: u32) -> u8 {
+        if addr >> 24 == 0x04 {
+            0
+        } else if cpu == ARM9 {
+            self.read9::<1>(addr) as u8
+        } else {
+            self.read7::<1>(addr) as u8
+        }
+    }
+
     // ── I/O ─────────────────────────────────────────────────────────────
 
     fn io_read<const N: usize>(&mut self, cpu: usize, addr: u32) -> u32 {
+        self.io_touched = true;
         let word = self.io_read32(cpu, addr & !3);
         let value = word >> ((addr & 3) * 8);
         match N {
@@ -675,6 +768,7 @@ impl Hardware {
     }
 
     fn io_write<const N: usize>(&mut self, cpu: usize, addr: u32, value: u32) {
+        self.io_touched = true;
         let shift = (addr & 3) * 8;
         self.io_write32(cpu, addr & !3, value << shift, lanes::<N>(addr));
     }
@@ -683,6 +777,9 @@ impl Hardware {
     fn io_read32(&mut self, cpu: usize, addr: u32) -> u32 {
         let arm9 = cpu == ARM9;
         match addr {
+            port::ID..=0x04FF_FA0C => DebugOutput::id_word(addr - port::ID),
+            port::CLOCKS => self.cpu_clocks(cpu) as u32,
+            0x04FF_FA24 => (self.cpu_clocks(cpu) >> 32) as u32,
             0x0400_0004 => u32::from(self.lcd.status(cpu)) | u32::from(self.lcd.vcount) << 16,
             0x0400_0060 if arm9 => self.gpu3d.disp3dcnt().into(),
             0x0400_0000..=0x0400_006C if arm9 => self.engines[0].read32(addr),
@@ -780,6 +877,7 @@ impl Hardware {
         let low = mask & 0xFFFF != 0;
         let high = mask & 0xFFFF_0000 != 0;
         match addr {
+            port::STRING..=port::CHAR => self.debug_port_write(cpu, addr, value, mask),
             0x0400_0004 => {
                 if low {
                     let status = merge16(self.lcd.dispstat[cpu], value, mask);
@@ -1070,58 +1168,74 @@ pub struct Arm9Bus<'a>(pub &'a mut Hardware);
 pub struct Arm7Bus<'a>(pub &'a mut Hardware);
 
 impl Bus for Arm9Bus<'_> {
-    #[inline]
+    #[inline(always)]
     fn read8(&mut self, addr: u32) -> u8 {
         self.0.read9::<1>(addr) as u8
     }
-    #[inline]
+    #[inline(always)]
     fn read16(&mut self, addr: u32) -> u16 {
         self.0.read9::<2>(addr) as u16
     }
-    #[inline]
+    #[inline(always)]
     fn read32(&mut self, addr: u32) -> u32 {
         self.0.read9::<4>(addr)
     }
-    #[inline]
+    #[inline(always)]
     fn write8(&mut self, addr: u32, value: u8) {
         self.0.write9::<1>(addr, value.into());
     }
-    #[inline]
+    #[inline(always)]
     fn write16(&mut self, addr: u32, value: u16) {
         self.0.write9::<2>(addr, value.into());
     }
-    #[inline]
+    #[inline(always)]
     fn write32(&mut self, addr: u32, value: u32) {
         self.0.write9::<4>(addr, value);
     }
     fn tcm_changed(&mut self, cp15: &Cp15) {
         self.0.map_tcm(cp15);
     }
+    #[inline(always)]
+    fn clock(&mut self, instructions: u64) {
+        self.0.scheduler.set_now(self.0.run_start + instructions);
+    }
+    #[inline(always)]
+    fn should_stop(&mut self) -> bool {
+        self.0.io_touched
+    }
 }
 
 impl Bus for Arm7Bus<'_> {
-    #[inline]
+    #[inline(always)]
     fn read8(&mut self, addr: u32) -> u8 {
         self.0.read7::<1>(addr) as u8
     }
-    #[inline]
+    #[inline(always)]
     fn read16(&mut self, addr: u32) -> u16 {
         self.0.read7::<2>(addr) as u16
     }
-    #[inline]
+    #[inline(always)]
     fn read32(&mut self, addr: u32) -> u32 {
         self.0.read7::<4>(addr)
     }
-    #[inline]
+    #[inline(always)]
     fn write8(&mut self, addr: u32, value: u8) {
         self.0.write7::<1>(addr, value.into());
     }
-    #[inline]
+    #[inline(always)]
     fn write16(&mut self, addr: u32, value: u16) {
         self.0.write7::<2>(addr, value.into());
     }
-    #[inline]
+    #[inline(always)]
     fn write32(&mut self, addr: u32, value: u32) {
         self.0.write7::<4>(addr, value);
+    }
+    #[inline(always)]
+    fn clock(&mut self, instructions: u64) {
+        self.0.scheduler.set_now(self.0.run_start + instructions * 2);
+    }
+    #[inline(always)]
+    fn should_stop(&mut self) -> bool {
+        self.0.io_touched
     }
 }

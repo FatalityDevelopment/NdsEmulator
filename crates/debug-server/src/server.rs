@@ -2,7 +2,7 @@
 //! job queue and the push channels.
 
 use std::{
-    io,
+    io::{self, Write},
     net::{SocketAddr, TcpListener},
     sync::{
         Arc,
@@ -40,6 +40,10 @@ pub struct Server {
     last_request: Option<Instant>,
     /// The last frame sent to `Frames` streams.
     published_frame: Option<u64>,
+    /// Also write what the game prints to stdout. A debugger that launched
+    /// the emulator reads its output from the start, before it subscribes
+    /// to events (Code Designer Studio shows a line it gets both ways once).
+    pub echo_console: bool,
 }
 
 impl std::fmt::Debug for Server {
@@ -98,6 +102,7 @@ impl Server {
             thread: Some(thread),
             last_request: None,
             published_frame: None,
+            echo_console: false,
         })
     }
 
@@ -152,6 +157,20 @@ impl Server {
         for event in machine.debugger.take_events() {
             // No subscriber is not an error.
             let _ = self.shared.events.send(cdp::event_kind(&event));
+        }
+        // What the game printed through the emulator debug ports, as
+        // console output from its CPU.
+        let mut lines = Vec::new();
+        machine.nds.take_debug_output(&mut lines);
+        for line in lines {
+            let source = if line.cpu == nds_system::ARM9 { "arm9" } else { "arm7" };
+            let text = format!("{}\n", line.text);
+            if self.echo_console {
+                // Best effort: a closed stdout must not stop emulation.
+                let mut out = std::io::stdout().lock();
+                let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+            }
+            self.console(source, &text);
         }
         let frame = machine.nds.frames();
         self.shared.frame.store(frame, Ordering::Relaxed);

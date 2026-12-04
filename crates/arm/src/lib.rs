@@ -21,6 +21,7 @@ mod cp15;
 mod cpu;
 mod disasm;
 mod psr;
+mod table;
 mod thumb;
 
 pub use bus::Bus;

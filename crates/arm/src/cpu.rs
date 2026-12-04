@@ -82,6 +82,9 @@ pub struct Arm {
     spsr: [Psr; 6],
     /// Set by a handler that changed the flow, so `step` does not advance.
     branched: bool,
+    /// Set by exception entry and halts, so [`Arm::run`] returns to the
+    /// system (for the HLE BIOS at the SWI vector, or to wait).
+    stop_run: bool,
     /// Where the exception vectors are (CP15 selects 0 or `0xFFFF_0000` on
     /// the ARM9; the ARM7's are at 0).
     vector_base: u32,
@@ -122,6 +125,7 @@ impl Arm {
             sp_lr: [[0; 2]; 6],
             spsr: [Psr::default(); 6],
             branched: false,
+            stop_run: false,
             vector_base,
             irq_line: false,
             halted: false,
@@ -213,6 +217,7 @@ impl Arm {
     /// the ARM9 halts itself through CP15).
     pub fn halt(&mut self) {
         self.halted = true;
+        self.stop_run = true;
     }
 
     /// Ends a halt. The system calls it when an enabled interrupt is
@@ -241,7 +246,7 @@ impl Arm {
     pub fn write_cp15<B: Bus>(&mut self, bus: &mut B, crn: u32, crm: u32, opc2: u32, value: u32) {
         match self.cp15.write(crn, crm, opc2, value) {
             Effect::None => {}
-            Effect::Halt => self.halted = true,
+            Effect::Halt => self.halt(),
             Effect::Remap => {
                 self.vector_base = self.cp15.vector_base();
                 bus.tcm_changed(&self.cp15);
@@ -345,6 +350,7 @@ impl Arm {
         self.r[14] = return_address;
         self.r[15] = self.vector_base.wrapping_add(exception.vector());
         self.branched = true;
+        self.stop_run = true;
     }
 
     /// Raises the undefined-instruction exception for the instruction at
@@ -356,6 +362,33 @@ impl Arm {
 
     // ── Execution ───────────────────────────────────────────────────────
 
+    /// Runs up to `count` instructions (an IRQ taken counts as one) and
+    /// returns how many ran. It returns early, after the instruction that
+    /// caused it, when the core halts or enters an exception, or when the
+    /// bus [asks](Bus::should_stop). The loop is the same as calling
+    /// [`Arm::step`] `count` times; it exists so a long run does not pay a
+    /// call per instruction.
+    pub fn run<B: Bus>(&mut self, bus: &mut B, count: u64) -> u64 {
+        if self.halted {
+            if !self.irq_line {
+                return 0;
+            }
+            self.halted = false;
+        }
+        self.stop_run = false;
+        let mut done = 0;
+        while done < count {
+            bus.clock(done);
+            self.execute(bus);
+            done += 1;
+            if self.stop_run | bus.should_stop() {
+                break;
+            }
+        }
+        self.cycles += done;
+        done
+    }
+
     /// Executes one instruction, or takes a pending IRQ. Does nothing
     /// while halted and the IRQ line is low.
     pub fn step<B: Bus>(&mut self, bus: &mut B) {
@@ -365,6 +398,13 @@ impl Arm {
             }
             self.halted = false;
         }
+        self.execute(bus);
+        self.cycles += 1;
+    }
+
+    /// One instruction or IRQ entry on a running core.
+    #[inline(always)]
+    fn execute<B: Bus>(&mut self, bus: &mut B) {
         if self.irq_line && !self.cpsr.irq_disabled() {
             // LR_irq = next instruction + 4, so `SUBS pc, lr, #4` returns.
             self.raise(Exception::Irq, self.r[15].wrapping_add(4));
@@ -387,6 +427,5 @@ impl Arm {
         if !self.branched {
             self.r[15] = pc.wrapping_add(size);
         }
-        self.cycles += 1;
     }
 }

@@ -97,6 +97,15 @@ Capabilities claimed in `Describe`: `breakpoints.exec`,
 `snapshots.history`, `input.inject`, `media.audio`, `media.frames.png`,
 `storage.create`. `Media.Audio` streams the sound as one chunk per frame
 (16-bit stereo, 32728 Hz).
+
+Game output: what a program prints through the emulator debug ports
+no$gba defined (`0x04FF_FA10`–`0x04FF_FA1C`, both CPUs; libnds and
+BlocksDS `nocashMessage`, `fprintf(stderr, …)` after
+`consoleDebugInit(DebugDevice_NOCASH)`) goes out line by line as
+`ConsoleOutput` events from source `arm9` or `arm7`. `nds run` also writes
+it to stdout, so a debugger that launched the emulator has the lines from
+before it subscribed (Studio shows a line it gets both ways once). See
+`crates/system/src/debug_output.rs` for the ports and `%param%` fields.
 Methods for what
 is missing answer UNIMPLEMENTED.
 
@@ -105,7 +114,8 @@ is missing answer UNIMPLEMENTED.
 `packs/nds/console.json` lists NdsEmulator as an emulator, launched as
 `nds run ${game} --debug-server 0 --port-file ${portFile}`. The workbench's
 console features (Run and Debug, memory, disassembly, screens) then work
-on the DS as they do on the PS2.
+on the DS as they do on the PS2. The game's debug output shows in the
+Output panel's **Emulator** channel.
 
 ## Next
 

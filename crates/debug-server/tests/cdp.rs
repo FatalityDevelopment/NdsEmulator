@@ -651,3 +651,36 @@ async fn the_sound_streams() {
     }
     assert!(heard, "the square wave was never heard");
 }
+
+#[tokio::test]
+async fn the_game_prints_to_the_console() {
+    // debugout prints through the emulator debug ports from both CPUs; the
+    // lines reach Events as console output. A reset makes it print again
+    // after the subscription.
+    let running = start_with("debugout");
+    let channel = channel(running.addr).await;
+    let mut session = SessionClient::new(channel.clone());
+    let mut execution = ExecutionClient::new(channel.clone());
+    let mut events = session.events(cdp::EventsRequest { after: 0 }).await.unwrap().into_inner();
+    execution.reset(cdp::ResetRequest { hard: true }).await.unwrap();
+
+    let mut printed: Vec<(String, String)> = Vec::new();
+    while printed.len() < 4 {
+        let event = tokio::time::timeout(Duration::from_secs(10), events.next())
+            .await
+            .expect("no console output")
+            .unwrap()
+            .unwrap();
+        if let Some(cdp::event::Kind::Console(out)) = event.kind {
+            assert_eq!(out.level, cdp::ConsoleLevel::Info as i32);
+            printed.push((out.source, out.text));
+        }
+    }
+    let lines = |source: &str| -> Vec<String> {
+        printed.iter().filter(|(s, _)| s == source).map(|(_, text)| text.clone()).collect()
+    };
+    assert_eq!(lines("arm7"), ["hello from the ARM7\n"]);
+    let arm9 = lines("arm9");
+    assert_eq!(arm9[..2], ["chars from the ARM9\n", "a string, then its end\n"]);
+    assert!(arm9[2].starts_with("r0=0000002A at 0200"), "{}", arm9[2]);
+}
