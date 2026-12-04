@@ -782,10 +782,15 @@ dependencies = [
  "nds-cart",
  "nds-spu",
  "nds-video",
+ "nds-wifi",
 ]
 
 [[package]]
 name = "nds-video"
+version = "0.1.0"
+
+[[package]]
+name = "nds-wifi"
 version = "0.1.0"
 
 [[package]]
