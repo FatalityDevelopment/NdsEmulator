@@ -14,9 +14,9 @@ hardware.
 | Component | State |
 |---|---|
 | Cartridge image | Header (title, codes, binaries, tables), CRC16 checks, NitroFS listing |
-| ARM CPU | Both cores (ARMv5TE ARM9, ARMv4T ARM7): every ARM and Thumb instruction, CP15, modes and banking, exceptions, IRQs, halting |
+| ARM CPU | Both cores (ARMv5TE ARM9, ARMv4T ARM7): every ARM and Thumb instruction, CP15, modes and banking, exceptions, IRQs, halting; decode tables specialized at compile time, about 170 MIPS (`nds bench`) |
 | Disassembler | ARM and Thumb, per core, in unified syntax (checked against llvm-mc) |
-| System | Both memory maps, scheduler, IRQ, timers, DMA, IPC, maths, keypad, LCD timing, cartridge reads, direct boot, HLE BIOS |
+| System | Both memory maps, scheduler, IRQ, timers, DMA, IPC, maths, keypad, LCD timing, cartridge reads, direct boot, HLE BIOS; the no$gba debug ports (game output printed by `nds run` and sent to debuggers) |
 | 2D video | VRAM banking; both engines: every BG mode, sprites, windows, blending, master brightness |
 | Sound | 16 channels (PCM8/16, IMA-ADPCM, PSG, noise), mixer, capture; `nds run --wav`, streamed by the debug server |
 | 3D video | Geometry engine (matrices, lighting, clipping, tests, GXFIFO and its DMA) and a software renderer (every texture format, blending modes, translucency, edge marking, fog) on engine A's BG0 |
@@ -42,6 +42,7 @@ nds run <game.nds> [--frames N] [--screenshot out.png]
                                  # both CPUs' registers, save both screens
 nds mcp --port-file port.json [--readonly]
                                  # debugger tools for AI assistants (MCP, stdio)
+nds bench [--frames N]           # CPU speed: a fixed loop on both CPUs, in MIPS
 ```
 
 (`cargo run --release -p nds -- <args>` during development.)

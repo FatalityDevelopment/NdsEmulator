@@ -259,3 +259,34 @@ fn a_probe_stopping_changes_nothing() {
     }
     assert!(plain.hw.main_ram == probed.hw.main_ram);
 }
+
+#[test]
+fn debugout() {
+    // Both CPUs print through the emulator debug ports: characters, plain
+    // strings, a line with %param% fields, and the ARM7 through its own
+    // view of 0x04FFFA00. The ARM9 also reads the ID and the clocks.
+    let mut nds = run_to_completion("debugout", 10);
+    for _ in 0..2 {
+        nds.run_frame(); // the ARM7 runs after the ARM9 in each slice
+    }
+    assert_eq!(result7(&mut nds, 0), DONE_MAGIC);
+    assert_eq!(result9(&mut nds, 1), 1, "the ID starts with no$");
+    let clocks = result9(&mut nds, 2);
+    assert!((100..100_000).contains(&clocks), "clocks across a loop: {clocks}");
+
+    let mut lines = Vec::new();
+    nds.take_debug_output(&mut lines);
+    let printed = |cpu| -> Vec<&str> {
+        lines.iter().filter(|l| l.cpu == cpu).map(|l| l.text.as_str()).collect()
+    };
+    let arm9 = printed(nds_system::ARM9);
+    assert_eq!(arm9[..2], ["chars from the ARM9", "a string, then its end"]);
+    // %r0% is the 0x2A set just before the store; %pc% the store itself.
+    let pc = arm9[2].strip_prefix("r0=0000002A at ").expect(arm9[2]);
+    let pc = u32::from_str_radix(pc, 16).unwrap();
+    let store = nds.hw.read9::<4>(pc);
+    assert_eq!(store & 0x0E10_0000, 0x0400_0000, "an STR at {pc:#010X}: {store:#010X}");
+    assert_eq!(arm9.len(), 3, "%zeroclks% prints nothing and ends no line");
+    assert_eq!(printed(nds_system::ARM7), ["hello from the ARM7"]);
+    assert_eq!(nds.hw.debug_output.unfinished(nds_system::ARM9), "");
+}

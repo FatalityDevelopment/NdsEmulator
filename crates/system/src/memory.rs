@@ -8,12 +8,13 @@ pub(crate) fn zeroed(size: usize) -> Box<[u8]> {
 
 #[inline]
 pub(crate) fn read16(mem: &[u8], offset: usize) -> u16 {
-    u16::from_le_bytes([mem[offset], mem[offset + 1]])
+    // One bounds check for the slice, none per byte.
+    u16::from_le_bytes(mem[offset..offset + 2].try_into().unwrap_or_default())
 }
 
 #[inline]
 pub(crate) fn read32(mem: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes([mem[offset], mem[offset + 1], mem[offset + 2], mem[offset + 3]])
+    u32::from_le_bytes(mem[offset..offset + 4].try_into().unwrap_or_default())
 }
 
 #[inline]

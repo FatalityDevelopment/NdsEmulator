@@ -51,6 +51,7 @@ impl Arm {
     /// LDR, STR, LDRB, STRB (bit 25: register offset with an immediate
     /// shift). Post-indexed forms with W set (LDRT/STRT) access memory as in
     /// User mode, which only matters with memory protection: not modelled.
+    #[inline(always)]
     pub(crate) fn op_single_transfer<B: Bus>(&mut self, bus: &mut B, op: u32) {
         let offset = if op & (1 << 25) != 0 { self.shifted_register(op).0 } else { op & 0xFFF };
         let (rn, rd) = (((op >> 16) & 0xF) as usize, ((op >> 12) & 0xF) as usize);
@@ -75,6 +76,7 @@ impl Arm {
 
     /// LDRH, STRH, LDRSB, LDRSH and (ARMv5TE) LDRD, STRD. Bit 22 selects
     /// an 8-bit split immediate offset; bits 6–5 the kind.
+    #[inline(always)]
     pub(crate) fn op_halfword_transfer<B: Bus>(&mut self, bus: &mut B, op: u32, pc: u32) {
         let offset = if op & (1 << 22) != 0 {
             ((op >> 4) & 0xF0) | (op & 0xF)
@@ -153,6 +155,7 @@ impl Arm {
     /// - Base in the list, LDM: ARMv4 never writes back (the loaded value
     ///   stays); ARMv5 writes back if the base is the only register or not
     ///   the highest one.
+    #[inline(never)]
     pub(crate) fn op_block_transfer<B: Bus>(&mut self, bus: &mut B, op: u32) {
         let rn = ((op >> 16) & 0xF) as usize;
         let list = op & 0xFFFF;
