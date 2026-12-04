@@ -31,9 +31,10 @@ reason is documented on the same line.
   paths; avoid `Box<dyn Trait>` per instruction.
 - No `unwrap()`/`expect()` in library code except for invariants that are
   impossible to violate (state the invariant in the `expect` message).
-- Host-side failures are typed errors (`HeaderError`, `ArmError`);
+- Host-side failures are typed errors (`HeaderError`, `RomError`);
   guest-visible faults are emulated exceptions (undefined instruction,
-  data/prefetch abort). Never `panic!` on guest behaviour.
+  data/prefetch abort). Never `panic!` on guest behaviour. The CPU has no
+  error path: every encoding is either executed or undefined.
 - Integer casts (`as`) are expected in emulation code; when widening without
   sign change prefer `u32::from(x)` (`clippy::cast_lossless`).
 
