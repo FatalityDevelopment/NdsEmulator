@@ -1,0 +1,16 @@
+[package]
+name = "nds-system"
+description = "The Nintendo DS console for the DS emulator: memory maps, scheduler, I/O devices, direct boot and the HLE BIOS"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+nds-arm = { path = "../arm" }
+nds-cart = { path = "../cart" }
+nds-video = { path = "../video" }
+
+[lints]
+workspace = true

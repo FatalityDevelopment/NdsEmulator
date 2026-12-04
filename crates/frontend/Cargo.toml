@@ -1,0 +1,26 @@
+[package]
+name = "nds"
+description = "Command-line frontend for the Nintendo DS emulator"
+version.workspace = true
+edition.workspace = true
+# nds-mcp (rmcp) needs 1.88.
+rust-version = "1.88"
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+nds-arm = { path = "../arm" }
+nds-cart = { path = "../cart" }
+nds-debug = { path = "../debug" }
+nds-debug-server = { path = "../debug-server", optional = true }
+nds-mcp = { path = "../mcp", optional = true }
+nds-system = { path = "../system" }
+
+[features]
+default = ["debug-server"]
+# The debug server (`--debug-server`) and the MCP tools (`nds mcp`).
+# Without it no networking code is built.
+debug-server = ["dep:nds-debug-server", "dep:nds-mcp"]
+
+[lints]
+workspace = true

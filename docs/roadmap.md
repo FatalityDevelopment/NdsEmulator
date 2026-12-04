@@ -1,0 +1,24 @@
+# Roadmap
+
+| Area | Status | Notes |
+|---|---|---|
+| Workspace, CI, rules, skills | ✅ Done | Same rules as Ps2Emulator |
+| Cartridge image (header, CRC16, NitroFS) | ✅ Done | `nds info --files` |
+| ARM interpreter, ARM state | ✅ Done | ARMv4T + ARMv5TE instructions (no coprocessors), modes, exceptions, IRQ; 1 cycle per instruction |
+| Thumb state | ✅ Done | Translated to ARM encodings where the semantics match | |
+| CP15 | ✅ Done | Every register; TCM layout reported to the bus; wait for interrupt. Protection unit stored, not enforced |
+| Disassembler | ✅ Done | ARM and Thumb, unified syntax; `scripts/disasm-roundtrip.py` checks it against llvm-mc |
+| Assembler | ⏳ | For patching from the debugger; reads the disassembler's text |
+| System: buses, scheduler, IRQ, timers, DMA, IPC, maths | ✅ Done | Plus keypad, LCD timing, VRAM banking, the cartridge slot (B7 reads, chip ID, card DMA). Transfers complete instantly; no wait states yet |
+| Direct boot + HLE BIOS | ✅ Done | Every DS SWI incl. decompression with callbacks and the sound tables; IRQs go through a tiny BIOS stub's dispatcher |
+| SPI (firmware, touch, power), RTC, backup memory | ⏳ | Direct boot writes default user settings meanwhile |
+| Test ROM toolchain (`tools/testroms`) | ✅ Done | clang + ld.lld, as in PX86-NintendoDS; `systest` checks IRQs, timers, DMA, IPC, maths, HLE SWIs, cartridge reads |
+| 2D engines | ✅ Done | Every BG mode (text, affine, extended, bitmaps, large bitmap), sprites (normal, affine, bitmap, OBJ window), windows, blending, mosaic on text BGs, master brightness, VRAM display mode; `nds run --screenshot`. Display capture, the main-memory FIFO and sprite mosaic are not done |
+| CPU speed | ⏳ | About 8 ns per instruction: two CPUs in busy loops run at ~70 fps. Profile and speed up the step loop and bus dispatch |
+| Debugger engine + gRPC debug server | ✅ Done | The Console Debug Protocol for Code Designer Studio (`nds run --debug-server`): execution control, breakpoints, watchpoints, memory, registers, disassembly, frames, input. `nds mcp` serves debugger tools to AI assistants. Conditions, step out and scans next; see `codedesigner-plugin.md` |
+| Window frontend, input, touch | ⏳ | |
+| Cartridge protocol, saves | ⏳ | |
+| 3D engine | ⏳ | |
+| SPU | ⏳ | |
+| Wifi | ⏳ | |
+| JIT | ⏳ | Only after the interpreter is complete; needs the owner's `unsafe` approval |
