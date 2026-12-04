@@ -1,0 +1,12 @@
+# Cargo build output
+/target/
+**/*.rs.bk
+rustc-ice-*.txt
+
+# Never commit copyrighted BIOS/firmware dumps, game ROMs or saves.
+# Our own test ROMs (tests/roms/, built from tools/testroms/) are re-included below.
+*.nds
+*.bin
+*.sav
+*.dsv
+!/tests/roms/*.nds
