@@ -13,6 +13,7 @@ description: How to add, fix or review ARM and Thumb instructions in crates/arm 
 | `crates/arm/src/psr.rs` | `Psr` flags, `Mode`, the condition table |
 | `crates/arm/src/bus.rs` | the `Bus` trait (aligned accesses only, `tcm_changed` hook) |
 | `crates/arm/src/cp15.rs` | CP15 registers, TCM regions, the effects of a write |
+| `crates/arm/src/disasm/` | ARM and Thumb disassembly; its decode mirrors the interpreter's per model |
 | `crates/arm/src/arm/mod.rs` | ARM-state decode: groups by bits 27–25, the miscellaneous encodings, coprocessors, unconditional (cond = 0xF) space |
 | `arm/alu.rs` | barrel shifter, data processing, MRS/MSR |
 | `arm/multiply.rs` | MUL/MLA, long multiplies, DSP multiplies, QADD family, CLZ |
@@ -73,7 +74,9 @@ description: How to add, fix or review ARM and Thumb instructions in crates/arm 
 4. Tests (see `emulator-testing`): encode with
    `llvm-mc -triple=armv5te -show-encoding` (`thumbv5te`, `armv4t`), cover
    the normal case and every edge case, on both models where they differ.
-5. Disassembler: add the mnemonic once `disasm` exists, with a test.
+5. Disassembler: make `disasm/` decode it the same way (unified syntax, condition
+   last), add a case to `tests/disasm.rs`, and run `scripts/disasm-roundtrip.py`
+   for the instruction set (`arm|thumb`, `7|9`): it must report 0 mismatched.
 6. `cargo fmt && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`.
 7. Hot path? Measure (see `performance`).
 
@@ -81,5 +84,6 @@ description: How to add, fix or review ARM and Thumb instructions in crates/arm 
 
 - Cycle timing: one cycle per instruction for now; needs waitstates from the
   bus and the internal cycles of multiplies, loads and branches.
-- Disassembler and assembler (for the debugger and Code Designer Studio).
+- An assembler (for patching from the debugger and Code Designer Studio)
+  that reads the disassembler's text.
 - Data/prefetch aborts from the protection unit (the DS games rarely rely on them).

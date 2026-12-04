@@ -19,10 +19,12 @@ mod arm;
 mod bus;
 mod cp15;
 mod cpu;
+mod disasm;
 mod psr;
 mod thumb;
 
 pub use bus::Bus;
 pub use cp15::{CACHE_TYPE, Cp15, MAIN_ID, TCM_SIZE, control};
 pub use cpu::{Arm, Exception, Model};
+pub use disasm::{ThumbDisassembly, disassemble_arm, disassemble_thumb};
 pub use psr::{Mode, Psr};

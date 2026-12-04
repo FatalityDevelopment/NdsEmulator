@@ -5,6 +5,7 @@ mod args;
 use std::process::ExitCode;
 
 use args::Command;
+use nds_arm::{Model, disassemble_arm, disassemble_thumb};
 use nds_cart::{Region, Rom};
 
 fn main() -> ExitCode {
@@ -21,6 +22,7 @@ fn main() -> ExitCode {
             Ok(())
         }
         Command::Info { rom, files } => info(&rom, files),
+        Command::Disasm { rom, arm7, thumb, count } => disasm(&rom, arm7, thumb, count),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -70,6 +72,43 @@ fn info(path: &str, files: bool) -> Result<(), String> {
         println!("\n{} files", fs.files().len());
         for f in fs.files() {
             println!("{:5}  {:#010x}  {:>9}  {}", f.id, f.start, f.size(), f.path);
+        }
+    }
+    Ok(())
+}
+
+/// `nds disasm`: lists `count` instructions of a CPU binary from its entry
+/// point, as that CPU decodes them.
+fn disasm(path: &str, arm7: bool, thumb: bool, count: usize) -> Result<(), String> {
+    let data = std::fs::read(path).map_err(|e| format!("reading {path}: {e}"))?;
+    let rom = Rom::new(data).map_err(|e| format!("{path}: {e}"))?;
+    let (model, info, code) = if arm7 {
+        (Model::Arm7, rom.header().arm7(), rom.arm7_binary())
+    } else {
+        (Model::Arm9, rom.header().arm9(), rom.arm9_binary())
+    };
+    let half = |offset: usize| {
+        code.get(offset..offset + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]))
+    };
+    let mut addr = info.entry;
+    for _ in 0..count {
+        let Some(offset) = addr.checked_sub(info.ram_address).map(|o| o as usize) else { break };
+        if offset >= code.len() {
+            break;
+        }
+        if thumb {
+            let d = disassemble_thumb(model, addr, half(offset), half(offset + 2));
+            let raw = if d.size == 4 {
+                format!("{:04X} {:04X}", half(offset), half(offset + 2))
+            } else {
+                format!("{:04X}     ", half(offset))
+            };
+            println!("{addr:08X}  {raw}  {}", d.text);
+            addr = addr.wrapping_add(d.size);
+        } else {
+            let op = u32::from(half(offset)) | u32::from(half(offset + 2)) << 16;
+            println!("{addr:08X}  {op:08X}  {}", disassemble_arm(model, addr, op));
+            addr = addr.wrapping_add(4);
         }
     }
     Ok(())
