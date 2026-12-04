@@ -256,6 +256,46 @@ pub fn find(id: &str) -> Option<&'static Space> {
     SPACES.iter().find(|space| space.id == id)
 }
 
+/// Where `range` of a CPU's bus is in a plain memory space now, for the RAM
+/// whose place on the bus is fixed: main RAM (mirrored on both buses) and
+/// the ARM7's WRAM (mirrored at `0x0380_0000`). `None` when the range is
+/// not all in one of them, or when the ARM9's TCMs cover part of it; banked
+/// memory (shared WRAM, VRAM) and devices are not followed.
+#[must_use]
+pub fn backing(
+    nds: &Nds,
+    space: &Space,
+    range: &Range<u64>,
+) -> Option<(&'static Space, Range<u64>)> {
+    let (start, end) = (u32::try_from(range.start).ok()?, u32::try_from(range.end).ok()?);
+    let last = end.checked_sub(1)?;
+    // The memory, its size and the end of the bus window it is mirrored in.
+    let (id, size, window_end) = match (space.id, start) {
+        ("arm9" | "arm7", 0x0200_0000..=0x02FF_FFFF) => {
+            ("main-ram", MAIN_RAM_SIZE as u32, 0x0300_0000)
+        }
+        ("arm7", 0x0380_0000..=0x03FF_FFFF) => ("arm7-wram", 0x1_0000, 0x0400_0000),
+        _ => return None,
+    };
+    if last >= window_end {
+        return None;
+    }
+    if space.id == "arm9" {
+        let cp15 = nds.arm9.cp15();
+        let overlaps = |base: u32, length: u32| start < base.saturating_add(length) && base <= last;
+        if (cp15.itcm_enabled() && overlaps(0, cp15.itcm_size()))
+            || (cp15.dtcm_enabled() && overlaps(cp15.dtcm_base(), cp15.dtcm_size()))
+        {
+            return None;
+        }
+    }
+    let offset = u64::from(start & (size - 1));
+    let length = range.end - range.start;
+    // A range that wraps around the end of a mirror is two pieces.
+    (offset + length <= u64::from(size))
+        .then(|| (find(id).expect("a space"), offset..offset + length))
+}
+
 /// The size of space `space` now (the cartridge's and its save chip's are
 /// theirs).
 #[must_use]
@@ -472,5 +512,24 @@ mod tests {
         let (_, unreadable) = read(&mut nds, arm9, 0x0410_0000, 0x14, true);
         assert_eq!(unreadable, vec![0..4, 0x10..0x14]);
         assert_eq!(write(&mut nds, find("bios9").unwrap(), 0, &[1]), 0);
+    }
+
+    #[test]
+    fn bus_ranges_back_onto_main_ram_and_arm7_wram() {
+        let nds = Nds::new();
+        let (arm9, arm7) = (find("arm9").unwrap(), find("arm7").unwrap());
+        let at = |space, start: u64, length: u64| {
+            backing(&nds, space, &(start..start + length)).map(|(s, r)| (s.id, r))
+        };
+        assert_eq!(at(arm9, 0x0200_0100, 4), Some(("main-ram", 0x100..0x104)));
+        assert_eq!(at(arm7, 0x0240_0100, 4), Some(("main-ram", 0x100..0x104)), "a mirror");
+        assert_eq!(at(arm7, 0x0381_0010, 2), Some(("arm7-wram", 0x10..0x12)), "a mirror");
+        // Across a mirror's end or out of the window; banked, devices, ARM9-only.
+        assert_eq!(at(arm9, 0x023F_FFFE, 4), None);
+        assert_eq!(at(arm9, 0x02FF_FFFE, 4), None);
+        assert_eq!(at(arm9, 0x0300_0000, 4), None);
+        assert_eq!(at(arm9, 0x0380_0000, 4), None);
+        assert_eq!(at(arm7, 0x0400_0000, 4), None);
+        assert_eq!(at(find("main-ram").unwrap(), 0x100, 4), None);
     }
 }
