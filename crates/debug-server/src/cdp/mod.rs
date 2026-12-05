@@ -2,10 +2,11 @@
 //!
 //! Served: Target, Session, Execution, Breakpoints, Memory, Registers,
 //! Code, Threads (call stacks), Search, Snapshots, Media, Input and
-//! Storage (the save chip). Methods for features the DS does not have yet
+//! Storage (the save chip) and Cheats. Methods for features the DS does not have yet
 //! (the assembler, audio) answer UNIMPLEMENTED, and Describe's
 //! capabilities leave them out so clients grey them out.
 
+mod cheats;
 mod debug;
 pub(crate) mod describe;
 mod media;
@@ -27,6 +28,7 @@ use crate::{
     proto::{
         self as cdp,
         breakpoints_server::BreakpointsServer,
+        cheats_server::CheatsServer,
         code_server::CodeServer,
         event,
         execution_server::{Execution, ExecutionServer},
@@ -47,7 +49,7 @@ use crate::{
 const VERSION: &str = "1.0";
 
 /// The services served, for `Hello`.
-const SERVICES: [&str; 13] = [
+const SERVICES: [&str; 14] = [
     "consoledbg.v1.Target",
     "consoledbg.v1.Session",
     "consoledbg.v1.Execution",
@@ -61,11 +63,12 @@ const SERVICES: [&str; 13] = [
     "consoledbg.v1.Media",
     "consoledbg.v1.Input",
     "consoledbg.v1.Storage",
+    "consoledbg.v1.Cheats",
 ];
 
 /// Optional features implemented (see the protocol's capabilities.md).
 /// Every one holds for both CPUs.
-pub(crate) const CAPABILITIES: [&str; 20] = [
+pub(crate) const CAPABILITIES: [&str; 21] = [
     "breakpoints.exec",
     "breakpoints.memory",
     "breakpoints.condition",
@@ -86,6 +89,7 @@ pub(crate) const CAPABILITIES: [&str; 20] = [
     "media.audio",
     "media.frames.png",
     "storage.create",
+    "cheats.native",
 ];
 
 /// The CDP services.
@@ -122,7 +126,8 @@ impl Cdp {
             .add_service(limited!(SnapshotsServer, self.clone()))
             .add_service(limited!(MediaServer, self.clone()))
             .add_service(limited!(InputServer, self.clone()))
-            .add_service(limited!(StorageServer, self));
+            .add_service(limited!(StorageServer, self.clone()))
+            .add_service(limited!(CheatsServer, self));
         routes.routes()
     }
 }

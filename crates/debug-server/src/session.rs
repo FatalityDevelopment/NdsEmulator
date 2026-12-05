@@ -45,8 +45,9 @@ impl Session {
     /// Returns whether a frame was completed (false when stopped).
     pub fn run_frame(&mut self, stop: &AtomicBool) -> bool {
         let machine = &mut self.machine;
-        machine.nds.set_buttons(machine.input.buttons);
-        machine.nds.set_touch(machine.input.pen);
+        let (buttons, pen) = machine.input.effective();
+        machine.nds.set_buttons(buttons);
+        machine.nds.set_touch(pen);
         let frame = machine.nds.frames();
         loop {
             self.server.serve(&mut self.machine);
@@ -69,6 +70,11 @@ impl Session {
             machine.debugger.run(&mut machine.nds, slice);
         }
         self.machine.input.frame_done();
+        // The cheats run at the end of each frame, as the Action Replay's handler does at VBlank.
+        let machine = &mut self.machine;
+        if machine.game.is_some() {
+            machine.cheats.run(&mut machine.nds);
+        }
         if let Err(error) = self.machine.autosave() {
             eprintln!("saving the game: {error}");
         }

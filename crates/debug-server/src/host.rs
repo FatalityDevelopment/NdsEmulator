@@ -63,6 +63,8 @@ pub struct Machine {
     pub(crate) search: Option<Search>,
     /// Copies of memory clients took.
     pub(crate) snapshots: Snapshots,
+    /// The cheats clients added, run each frame.
+    pub(crate) cheats: nds_debug::cheats::Cheats,
     /// The save chip's change count when last looked at.
     save_seen: u64,
     /// Frames since the save last changed, and since it was last written.
@@ -92,6 +94,7 @@ impl Machine {
             input: HeldInput::default(),
             search: None,
             snapshots: Snapshots::default(),
+            cheats: nds_debug::cheats::Cheats::default(),
             save_seen: 0,
             save_quiet: 0,
             save_unwritten: 0,
@@ -201,6 +204,11 @@ impl Machine {
 }
 
 /// Buttons and the pen held by clients (`Input.Set`).
+///
+/// A press always lasts through one whole frame, however soon it is
+/// released: a client's press and release can both arrive before the game
+/// next reads the keys (a quick tap, a click on a virtual button), and a
+/// game reading once a frame would miss it.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct HeldInput {
     /// Pressed buttons ([`nds_system::keys`]).
@@ -209,11 +217,33 @@ pub(crate) struct HeldInput {
     pub(crate) pen: Option<(u8, u8)>,
     /// Frames left to hold them (0: until changed).
     pub(crate) frames: u32,
+    /// Buttons pressed and the pen's last touch during this frame, then
+    /// during the last one: both still count.
+    tapped: (u32, Option<(u8, u8)>),
+    tapped_before: (u32, Option<(u8, u8)>),
 }
 
 impl HeldInput {
-    /// A frame ended: counts down a timed hold.
+    /// A client's new state.
+    pub(crate) fn set(&mut self, buttons: u32, pen: Option<(u8, u8)>, frames: u32) {
+        self.tapped.0 |= buttons & !self.buttons;
+        if pen.is_some() {
+            self.tapped.1 = pen;
+        }
+        self.buttons = buttons;
+        self.pen = pen;
+        self.frames = frames;
+    }
+
+    /// The buttons and pen the console sees now.
+    pub(crate) fn effective(&self) -> (u32, Option<(u8, u8)>) {
+        let buttons = self.buttons | self.tapped.0 | self.tapped_before.0;
+        (buttons, self.pen.or(self.tapped.1).or(self.tapped_before.1))
+    }
+
+    /// A frame ended: counts down a timed hold, and taps age.
     pub(crate) fn frame_done(&mut self) {
+        self.tapped_before = std::mem::take(&mut self.tapped);
         if self.frames > 0 {
             self.frames -= 1;
             if self.frames == 0 {
@@ -328,14 +358,36 @@ mod tests {
 
     #[test]
     fn timed_holds_release() {
-        let mut held = HeldInput { buttons: 1, pen: None, frames: 2 };
+        let mut held = HeldInput::default();
+        held.set(1, None, 2);
         held.frame_done();
         assert_eq!(held.buttons, 1);
         held.frame_done();
         assert_eq!(held.buttons, 0);
-        let mut forever = HeldInput { buttons: 1, pen: None, frames: 0 };
+        let mut forever = HeldInput::default();
+        forever.set(1, None, 0);
         forever.frame_done();
         assert_eq!(forever.buttons, 1);
+    }
+
+    #[test]
+    fn a_quick_tap_lasts_a_whole_frame() {
+        let mut held = HeldInput::default();
+        // Pressed and released between two key reads.
+        held.set(1, Some((10, 20)), 0);
+        held.set(0, None, 0);
+        assert_eq!(held.effective(), (1, Some((10, 20))), "for the rest of this frame");
+        held.frame_done();
+        assert_eq!(held.effective(), (1, Some((10, 20))), "and the whole of the next");
+        held.frame_done();
+        assert_eq!(held.effective(), (0, None));
+        // A held button is not a tap again.
+        held.set(2, None, 0);
+        held.frame_done();
+        held.frame_done();
+        held.set(2, None, 0);
+        held.set(0, None, 0);
+        assert_eq!(held.effective(), (0, None));
     }
 
     #[test]
