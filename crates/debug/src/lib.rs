@@ -15,7 +15,9 @@
 //! - [`stack`]: call stacks, from the functions' prologues.
 //! - [`search`]: value scans, pointer chains and memory snapshots.
 //! - [`png`]: a small PNG encoder for screenshots.
+//! - [`cheats`]: the cheat engine (Action Replay DS and raw codes).
 
+pub mod cheats;
 mod cpu;
 mod debugger;
 pub mod disasm;

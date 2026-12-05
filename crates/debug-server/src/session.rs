@@ -70,6 +70,11 @@ impl Session {
             machine.debugger.run(&mut machine.nds, slice);
         }
         self.machine.input.frame_done();
+        // The cheats run at the end of each frame, as the Action Replay's handler does at VBlank.
+        let machine = &mut self.machine;
+        if machine.game.is_some() {
+            machine.cheats.run(&mut machine.nds);
+        }
         if let Err(error) = self.machine.autosave() {
             eprintln!("saving the game: {error}");
         }

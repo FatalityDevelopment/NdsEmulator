@@ -55,7 +55,7 @@ pub(crate) fn describe(machine: &Machine, revision: u64) -> cdp::TargetDescripti
         input_ports: vec![input_port()],
         storage: vec![super::storage::slot(machine)],
         expansions: Vec::new(),
-        cheat_formats: Vec::new(),
+        cheat_formats: nds_debug::cheats::FORMATS.iter().map(|&f| f.into()).collect(),
         capabilities: CAPABILITIES.iter().map(|&c| c.into()).collect(),
         settings_schema_json: r#"{"type":"object","properties":{}}"#.into(),
         extensions: Vec::new(),

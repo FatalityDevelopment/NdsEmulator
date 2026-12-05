@@ -63,6 +63,8 @@ pub struct Machine {
     pub(crate) search: Option<Search>,
     /// Copies of memory clients took.
     pub(crate) snapshots: Snapshots,
+    /// The cheats clients added, run each frame.
+    pub(crate) cheats: nds_debug::cheats::Cheats,
     /// The save chip's change count when last looked at.
     save_seen: u64,
     /// Frames since the save last changed, and since it was last written.
@@ -92,6 +94,7 @@ impl Machine {
             input: HeldInput::default(),
             search: None,
             snapshots: Snapshots::default(),
+            cheats: nds_debug::cheats::Cheats::default(),
             save_seen: 0,
             save_quiet: 0,
             save_unwritten: 0,
