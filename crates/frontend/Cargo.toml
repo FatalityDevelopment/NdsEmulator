@@ -11,6 +11,7 @@ repository.workspace = true
 [dependencies]
 nds-arm = { path = "../arm" }
 nds-cart = { path = "../cart" }
+nds-cds = { path = "../cds" }
 nds-debug = { path = "../debug" }
 nds-debug-server = { path = "../debug-server", optional = true }
 nds-mcp = { path = "../mcp", optional = true }

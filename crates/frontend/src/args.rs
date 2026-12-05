@@ -62,6 +62,18 @@ pub(crate) enum Command {
         /// Leave out the tools that change the game's state.
         readonly: bool,
     },
+    /// Compiles a CDS script: `check` reports its diagnostics, `compile`
+    /// also prints its Action Replay DS codes.
+    Cds {
+        /// `compile` rather than `check`.
+        compile: bool,
+        /// The script, or `-` for standard input.
+        path: String,
+        /// Print the result as JSON (for Code Designer Studio).
+        json: bool,
+        /// A folder of Studio label sets whose names `:refs` may use.
+        labels: Option<String>,
+    },
 }
 
 /// How `nds mcp` finds the debug server.
@@ -113,6 +125,17 @@ usage:
                                   running under --debug-server; --readonly
                                   leaves out the tools that write memory,
                                   registers or buttons
+  nds cds check|compile <script.cds | -> [--json] [--labels <dir>]
+                                  compile a Code Designer Script (the DS dialect:
+                                  ARM/Thumb, cheats, sidecars) to Action Replay
+                                  DS codes; check only reports its diagnostics.
+                                  - reads the script from standard input
+                                  (includes are then relative to the working
+                                  folder); --labels reads a folder of label sets
+                                  (Studio's labels/<game>) whose names :refs may
+                                  use; --json prints errors, cpu, codes, words,
+                                  sidecars and diagnostics for Code Designer
+                                  Studio
   nds help                        this text";
 
 /// Parses the arguments after the program name.
@@ -251,6 +274,26 @@ pub(crate) fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, S
             }
             let attach = attach.ok_or("mcp needs --attach or --port-file")?;
             Ok(Command::Mcp { attach, readonly })
+        }
+        "cds" => {
+            let usage = "usage: nds cds check|compile <file | -> [--json] [--labels <dir>]";
+            let compile = match args.next().as_deref() {
+                Some("check") => false,
+                Some("compile") => true,
+                _ => return Err(usage.into()),
+            };
+            let (mut path, mut json, mut labels) = (None, false, None);
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--json" => json = true,
+                    "--labels" => labels = Some(args.next().ok_or("--labels needs a folder")?),
+                    flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
+                    _ if path.is_some() => return Err(format!("unexpected argument {arg}")),
+                    _ => path = Some(arg),
+                }
+            }
+            let path = path.ok_or(usage)?;
+            Ok(Command::Cds { compile, path, json, labels })
         }
         other => Err(format!("unknown command {other}")),
     }
@@ -395,5 +438,26 @@ mod tests {
     #[test]
     fn no_arguments_prints_help() {
         assert_eq!(parse_str(""), Ok(Command::Help));
+    }
+
+    #[test]
+    fn parses_cds() {
+        assert_eq!(
+            parse_str("cds compile mod.cds --json --labels labels/ADME"),
+            Ok(Command::Cds {
+                compile: true,
+                path: "mod.cds".into(),
+                json: true,
+                labels: Some("labels/ADME".into()),
+            })
+        );
+        assert_eq!(
+            parse_str("cds check -"),
+            Ok(Command::Cds { compile: false, path: "-".into(), json: false, labels: None })
+        );
+        assert!(parse_str("cds build mod.cds").is_err());
+        assert!(parse_str("cds mod.cds").is_err());
+        assert!(parse_str("cds check").is_err());
+        assert!(parse_str("cds check a.cds b.cds").is_err());
     }
 }
