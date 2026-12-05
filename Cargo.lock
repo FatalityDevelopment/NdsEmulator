@@ -716,6 +716,7 @@ version = "0.1.0"
 dependencies = [
  "nds-arm",
  "nds-cart",
+ "nds-cds",
  "nds-debug",
  "nds-debug-server",
  "nds-mcp",
@@ -729,6 +730,15 @@ version = "0.1.0"
 [[package]]
 name = "nds-cart"
 version = "0.1.0"
+
+[[package]]
+name = "nds-cds"
+version = "0.1.0"
+dependencies = [
+ "nds-arm",
+ "regex",
+ "serde_json",
+]
 
 [[package]]
 name = "nds-debug"

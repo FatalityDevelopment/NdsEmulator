@@ -16,6 +16,7 @@
 //! (ARMv5TE).
 
 mod arm;
+pub mod asm;
 mod bus;
 mod cp15;
 mod cpu;

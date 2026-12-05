@@ -4,7 +4,12 @@ A Nintendo DS emulator written in Rust. The crates (see `docs/architecture.md`
 for the full plan; ✱ = exists today):
 
 - `crates/arm` ✱ — `nds-arm`: the ARM CPU core shared by both processors
-  (ARM946E-S, ARMv5TE, and ARM7TDMI, ARMv4T), CP15 and the disassembler.
+  (ARM946E-S, ARMv5TE, and ARM7TDMI, ARMv4T), CP15, the disassembler and
+  the assembler (`nds_arm::asm`).
+- `crates/cds` ✱ — `nds-cds`: Code Designer Script (CDS), the DS dialect
+  of Code Designer NDS (ARM/Thumb, cheats, sidecars, a built-in StdLib),
+  compiled to Action Replay DS codes by `nds cds`, which Studio's CDS
+  editor runs (as Ps2Emulator's `ps2-cds` / `ps2 cds`).
 - `crates/cart` ✱ — `nds-cart`: the `.nds` image (header, CRC16, NitroFS),
   later KEY1.
 - `crates/system` ✱ — `nds-system`: the console (`Nds`): memory maps of
@@ -28,7 +33,8 @@ for the full plan; ✱ = exists today):
   Studio drives every emulator with; `crates/mcp` ✱ — `nds-mcp`: the
   emulator MCP server (`nds mcp`, debugger tools for AI assistants over
   stdio), a client of that server.
-- `crates/frontend` ✱ — the `nds` CLI.
+- `crates/frontend` ✱ — the `nds` CLI (`info`, `disasm`, `run`, `bench`,
+  `mcp`, `cds`).
 
 No crate may use `unsafe` (`unsafe_code = "forbid"` workspace-wide). A
 future exception (a JIT or a GPU backend) needs the owner's approval and is
