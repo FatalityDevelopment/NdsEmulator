@@ -43,6 +43,9 @@ nds run <game.nds> [--frames N] [--screenshot out.png]
 nds mcp --port-file port.json [--readonly]
                                  # debugger tools for AI assistants (MCP, stdio)
 nds bench [--frames N]           # CPU speed: a fixed loop on both CPUs, in MIPS
+nds cds check|compile <mod.cds | -> [--json] [--labels <dir>]
+                                 # compile a Code Designer Script to Action
+                                 # Replay DS codes
 ```
 
 (`cargo run --release -p nds -- <args>` during development.)
@@ -61,6 +64,12 @@ debugger as Model Context Protocol tools over stdio, so an AI assistant can
 pause, step, set breakpoints and watchpoints, read memory and registers,
 disassemble, search memory, take screenshots, press buttons and touch the
 screen on that game.
+
+`nds cds compile mod.cds` compiles a Code Designer Script, the DS dialect
+of Code Designer NDS (ARM and Thumb code, `freeze` / `cond` / `timer`
+cheats, asserts, breakpoints, watchpoints and logs, a built-in StdLib), to
+Action Replay DS codes. Studio's CDS editor runs it (`--json`, the script
+on standard input) to check and apply `.cds` files for the DS.
 
 ## Legal
 

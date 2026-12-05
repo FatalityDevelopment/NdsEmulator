@@ -117,8 +117,16 @@ console features (Run and Debug, memory, disassembly, screens) then work
 on the DS as they do on the PS2. The game's debug output shows in the
 Output panel's **Emulator** channel.
 
+Code Designer Scripts (`.cds`) for the DS compile here, as the PS2's do in
+Ps2Emulator: Studio's CDS editor runs `nds cds check|compile - --json
+[--labels <dir>]` with the script on standard input (from the script's
+folder, so includes resolve) and reads `{errors, cpu, codes, words,
+sidecars, diagnostics}`. `codes` are Action Replay DS codes, which Studio
+sends to the Cheats service as `nds-ar`; `cpu` is `arm9` or `arm7` (the
+script's `cpu` directive); `words` carry their size (1, 2 or 4); an assert
+carries its `op` (`==`, `!=`, `<`, `>`).
+
 ## Next
 
-1. Cheats (codes applied every frame).
-2. The assembler (`Code.Assemble`); MCP over HTTP on the debug server's
-   port, as Ps2Emulator serves it.
+1. `Code.Assemble` on the debug server (the assembler is `nds_arm::asm`);
+   MCP over HTTP on the debug server's port, as Ps2Emulator serves it.

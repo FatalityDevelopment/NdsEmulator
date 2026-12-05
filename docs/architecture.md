@@ -27,7 +27,8 @@ GBATEK, with PX86-NintendoDS (our C# DS emulator) as the closest reference.
 
 | Crate | Package | Contents |
 |---|---|---|
-| `arm` ✱ | `nds-arm` | `Arm`: the interpreter for both cores (`Model::Arm9` / `Model::Arm7`), the `Bus` trait, ARM and Thumb state, CP15, modes and banked registers, exceptions, halting, the disassembler; later an assembler |
+| `arm` ✱ | `nds-arm` | `Arm`: the interpreter for both cores (`Model::Arm9` / `Model::Arm7`), the `Bus` trait, ARM and Thumb state, CP15, modes and banked registers, exceptions, halting, the disassembler and the assembler (`asm`: ARM and Thumb, labels, literal pools) |
+| `cds` ✱ | `nds-cds` | Code Designer Script (the DS dialect): preprocessor, statement lowering, two-pass assembly to Action Replay DS codes, patch words and debugger sidecars; `nds cds` and Studio's CDS editor use it |
 | `cart` ✱ | `nds-cart` | `.nds` header, CRC16, NitroFS; later the card protocol, KEY1, backup memory and save-type detection |
 | `system` | `nds-system` | `Nds`: both buses (ARM9 and ARM7 memory maps, I/O dispatch), the scheduler, IRQ, timers, DMA, IPC, maths, keypad, LCD timing, WRAM banking, the cartridge slot and its save chip, the SPI bus (firmware flash, touch screen, power manager), the RTC, direct boot, the HLE BIOS |
 | `video` ✱ | `nds-video` | VRAM banking, the 2D engines, display capture, the 3D geometry engine and rasterizer |
@@ -36,7 +37,7 @@ GBATEK, with PX86-NintendoDS (our C# DS emulator) as the closest reference.
 | `debug` ✱ | `nds-debug` | The debugger engine: execution control per CPU, breakpoints, memory spaces, registers, disassembly with control flow, watchpoints, conditions, call stacks, value searches, pointer chains, snapshots |
 | `debug-server` ✱ | `nds-debug-server` | The opt-in gRPC server over `nds-debug`: the Console Debug Protocol (`proto/consoledbg/v1`) |
 | `mcp` ✱ | `nds-mcp` | The emulator MCP server (`nds mcp`): debugger tools for AI assistants over stdio, a client of the debug server |
-| `frontend` ✱ | `nds` | The CLI: `nds info`, `nds disasm`, `nds run` (headless, `--screenshot`, `--debug-server`), `nds mcp`; later the window |
+| `frontend` ✱ | `nds` | The CLI: `nds info`, `nds disasm`, `nds run` (headless, `--screenshot`, `--debug-server`), `nds mcp`, `nds cds`; later the window |
 
 Dependencies point down the table: `system` uses `arm`, `cart`, `video`,
 `spu`, `wifi`; `debug` uses `system`; nothing below `debug-server` knows the
