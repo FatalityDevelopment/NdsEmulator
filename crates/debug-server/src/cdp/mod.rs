@@ -2,7 +2,7 @@
 //!
 //! Served: Target, Session, Execution, Breakpoints, Memory, Registers,
 //! Code, Threads (call stacks), Search, Snapshots, Media, Input and
-//! Storage (the save chip) and Cheats. Methods for features the DS does not have yet
+//! Storage (the save chip), Cheats and Trace (execution and access traces). Methods for features the DS does not have yet
 //! (the assembler, audio) answer UNIMPLEMENTED, and Describe's
 //! capabilities leave them out so clients grey them out.
 
@@ -13,6 +13,7 @@ mod media;
 mod search;
 mod storage;
 mod threads;
+mod trace;
 
 use std::{path::PathBuf, sync::Arc, sync::atomic::Ordering};
 
@@ -42,6 +43,7 @@ use crate::{
         storage_server::StorageServer,
         target_server::{Target, TargetServer},
         threads_server::ThreadsServer,
+        trace_server::TraceServer,
     },
 };
 
@@ -49,7 +51,7 @@ use crate::{
 const VERSION: &str = "1.0";
 
 /// The services served, for `Hello`.
-const SERVICES: [&str; 14] = [
+const SERVICES: [&str; 15] = [
     "consoledbg.v1.Target",
     "consoledbg.v1.Session",
     "consoledbg.v1.Execution",
@@ -64,11 +66,12 @@ const SERVICES: [&str; 14] = [
     "consoledbg.v1.Input",
     "consoledbg.v1.Storage",
     "consoledbg.v1.Cheats",
+    "consoledbg.v1.Trace",
 ];
 
 /// Optional features implemented (see the protocol's capabilities.md).
 /// Every one holds for both CPUs.
-pub(crate) const CAPABILITIES: [&str; 21] = [
+pub(crate) const CAPABILITIES: [&str; 23] = [
     "breakpoints.exec",
     "breakpoints.memory",
     "breakpoints.condition",
@@ -90,6 +93,8 @@ pub(crate) const CAPABILITIES: [&str; 21] = [
     "media.frames.png",
     "storage.create",
     "cheats.native",
+    "trace.execution",
+    "trace.access",
 ];
 
 /// The CDP services.
@@ -127,7 +132,8 @@ impl Cdp {
             .add_service(limited!(MediaServer, self.clone()))
             .add_service(limited!(InputServer, self.clone()))
             .add_service(limited!(StorageServer, self.clone()))
-            .add_service(limited!(CheatsServer, self));
+            .add_service(limited!(CheatsServer, self.clone()))
+            .add_service(limited!(TraceServer, self));
         routes.routes()
     }
 }

@@ -27,7 +27,7 @@ const MAX_INSTRUCTIONS: u32 = 4096;
 /// (a breakpoint in main RAM) names a bus address. Without a CPU (a
 /// watchpoint on either), only the buses and main RAM, which both CPUs
 /// see at the same addresses, can be named.
-fn bus_address(cpu: Option<Cpu>, address: &cdp::Address) -> Result<u32, Status> {
+pub(super) fn bus_address(cpu: Option<Cpu>, address: &cdp::Address) -> Result<u32, Status> {
     let offset = u32::try_from(address.address)
         .map_err(|_| Status::invalid_argument("DS addresses are 32-bit"))?;
     let space = address.space.as_str();
