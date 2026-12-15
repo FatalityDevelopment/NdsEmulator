@@ -515,3 +515,5 @@ fn huffman<B: Bus>(cpu: &mut Arm, bus: &mut B, src: &mut Source, dest: u32, para
     src.close(cpu, bus);
     size
 }
+
+nds_state::fields!(Hle { waiting });

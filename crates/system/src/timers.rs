@@ -137,6 +137,10 @@ impl Timers {
     }
 }
 
+nds_state::fields!(Timer { reload, control, counter, since });
+// Which CPU's timers they are is the console's.
+nds_state::fields!(Timers { timers });
+
 #[cfg(test)]
 mod tests {
     use super::Timers;

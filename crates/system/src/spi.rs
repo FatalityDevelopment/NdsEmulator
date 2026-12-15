@@ -287,6 +287,10 @@ impl Touch {
     }
 }
 
+nds_state::fields!(Spi { control, data, selected, power, firmware, touch });
+nds_state::fields!(Power { registers, register, read, off });
+nds_state::fields!(Touch { pen, result, eight_bit, index });
+
 #[cfg(test)]
 mod tests {
     use super::*;

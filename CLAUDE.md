@@ -12,6 +12,9 @@ for the full plan; ✱ = exists today):
   editor runs (as Ps2Emulator's `ps2-cds` / `ps2 cds`).
 - `crates/cart` ✱ — `nds-cart`: the `.nds` image (header, CRC16, NitroFS),
   later KEY1.
+- `crates/state` ✱ — `nds-state`: save state encoding (the `State`
+  trait, named sections, image fingerprints); `Nds::save_state` and
+  `Nds::load_state` hold the whole console, not the ROM, BIOS or firmware.
 - `crates/system` ✱ — `nds-system`: the console (`Nds`): memory maps of
   both CPUs, the scheduler, IRQ, timers, DMA, IPC, maths, keypad, LCD
   timing, the cartridge slot and its save chip (EEPROM/FLASH/FRAM), the SPI bus (firmware flash, touch screen,

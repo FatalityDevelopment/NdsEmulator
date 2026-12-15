@@ -236,6 +236,24 @@ impl Channel {
     }
 }
 
+nds_state::fields!(Adpcm { value, index });
+nds_state::fields!(Channel {
+    control,
+    source,
+    timer,
+    loop_start,
+    length,
+    active,
+    ticks,
+    position,
+    high_nibble,
+    adpcm,
+    loop_adpcm,
+    psg_step,
+    lfsr,
+    sample,
+});
+
 #[cfg(test)]
 mod tests {
     use super::*;

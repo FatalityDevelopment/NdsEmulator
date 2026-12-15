@@ -62,7 +62,7 @@ pub(crate) struct Vertex {
 }
 
 /// A polygon in polygon RAM, with the attributes latched for it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Polygon {
     vertices: clip::Vertices,
     /// POLYGON_ATTR.
@@ -326,6 +326,32 @@ impl Gpu3d {
         (&self.color[range.clone()], &self.alpha[range])
     }
 }
+
+nds_state::fields!(Vertex { clip, color, tex, screen, depth });
+nds_state::fields!(Polygon {
+    vertices,
+    attr,
+    tex_params,
+    palette_base,
+    w_buffer,
+    translucent,
+    top,
+    bottom
+});
+nds_state::fields!(Registers {
+    disp3dcnt,
+    edge_colors,
+    alpha_ref,
+    clear_color,
+    clear_depth,
+    clear_offset,
+    fog_color,
+    fog_offset,
+    fog_table,
+    toon_table,
+});
+// The renderer's buffers are scratch, cleared for every picture drawn.
+nds_state::fields!(Gpu3d { geometry, regs, irq_mode, color, alpha, stale, drew_polygons });
 
 #[cfg(test)]
 mod tests {

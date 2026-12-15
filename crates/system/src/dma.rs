@@ -147,3 +147,7 @@ impl Dma {
         address_mask(self.arm7, n, false)
     }
 }
+
+nds_state::fields!(Channel { source, dest, control, src, dst, remaining });
+// Which CPU's channels they are is the console's.
+nds_state::fields!(Dma { channels, fill });

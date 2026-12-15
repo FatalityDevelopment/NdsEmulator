@@ -162,7 +162,8 @@ async fn screenshots_input_and_readonly() {
     let names: Vec<String> =
         client.list_all_tools().await.unwrap().into_iter().map(|t| t.name.into_owned()).collect();
     assert!(names.iter().any(|n| n == "nds_read_memory"));
-    for name in ["nds_write_memory", "nds_set_register", "nds_press", "nds_touch"] {
+    for name in ["nds_write_memory", "nds_set_register", "nds_press", "nds_touch", "nds_load_state"]
+    {
         assert!(!names.iter().any(|n| n == name), "{name} left out");
     }
 
@@ -253,4 +254,20 @@ async fn searches_and_snapshots() {
     assert!(!error && text == "dropped snapshot 1", "{text}");
     let (text, _) = call(&client, "nds_snapshots", json!({})).await;
     assert_eq!(text, "no snapshots");
+
+    // A save state brings the memory back.
+    let (text, error) = call(&client, "nds_save_state", json!({ "slot": 3 })).await;
+    assert!(!error && text.starts_with("saved slot 3 ("), "{text}");
+    write("00 00 00 00").await;
+    let (text, error) = call(&client, "nds_load_state", json!({ "slot": 3 })).await;
+    assert!(!error && text == "loaded slot 3", "{text}");
+    let (dump, _) =
+        call(&client, "nds_read_memory", json!({ "address": "0x023F0040", "length": 4 })).await;
+    assert!(dump.contains("d1 07 00 00"), "{dump}");
+    let (text, _) = call(&client, "nds_states", json!({})).await;
+    assert!(text.starts_with("slot 3: "), "{text}");
+    let (text, error) = call(&client, "nds_load_state", json!({ "slot": 4 })).await;
+    assert!(error && text.contains("empty"), "{text}");
+    let (text, error) = call(&client, "nds_save_state", json!({ "slot": 1, "path": "x" })).await;
+    assert!(error && text.contains("not both"), "{text}");
 }

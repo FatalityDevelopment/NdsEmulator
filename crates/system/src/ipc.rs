@@ -161,6 +161,10 @@ impl Ipc {
     }
 }
 
+nds_state::fields!(Fifo { words, head, len, last });
+nds_state::fields!(Side { sync, control, send });
+nds_state::fields!(Ipc { sides });
+
 #[cfg(test)]
 mod tests {
     use super::Ipc;

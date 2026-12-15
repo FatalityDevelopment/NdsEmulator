@@ -60,3 +60,5 @@ impl Lcd {
         (v >> 8) | (v & 0x80) << 1
     }
 }
+
+nds_state::fields!(Lcd { vcount, dispstat, hblank, frames });

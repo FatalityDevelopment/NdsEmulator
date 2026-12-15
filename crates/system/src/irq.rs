@@ -85,3 +85,5 @@ impl Irq {
         self.ie & self.flags != 0
     }
 }
+
+nds_state::fields!(Irq { ime, ie, flags });
