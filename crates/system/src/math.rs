@@ -92,6 +92,17 @@ pub fn isqrt(value: u64) -> u64 {
     value.isqrt()
 }
 
+nds_state::fields!(Maths {
+    div_control,
+    numerator,
+    denominator,
+    quotient,
+    remainder,
+    sqrt_control,
+    sqrt_param,
+    sqrt_result,
+});
+
 #[cfg(test)]
 mod tests {
     use super::Maths;

@@ -195,6 +195,27 @@ impl Machine {
         }
     }
 
+    /// The whole console as a save state ([`Nds::save_state`]).
+    #[must_use]
+    pub fn save_state(&mut self) -> Vec<u8> {
+        self.nds.save_state()
+    }
+
+    /// Replaces the console with a save state ([`Nds::load_state`]),
+    /// between instructions. A paused console stays paused, at the loaded
+    /// moment; breakpoints, cheats and snapshots stay. A save chip the
+    /// state changes is written to the game's save file as any change is.
+    ///
+    /// # Errors
+    ///
+    /// The state is not one of this game, firmware and emulator version,
+    /// or is corrupt; the console is then left as it was.
+    pub fn load_state(&mut self, data: &[u8]) -> Result<(), nds_system::StateError> {
+        self.nds.load_state(data)?;
+        self.debugger.console_reset(&self.nds);
+        Ok(())
+    }
+
     /// Removes the game: a console with no cartridge.
     pub fn unload(&mut self) {
         self.nds = Nds::with_config(&self.config);
@@ -283,6 +304,8 @@ pub(crate) struct Shared {
     pub(crate) frame: AtomicU64,
     /// Increases whenever `Describe` would answer differently.
     pub(crate) revision: AtomicU64,
+    /// Save states kept in numbered slots.
+    pub(crate) states: crate::cdp::states::Slots,
 }
 
 impl Shared {
@@ -294,6 +317,7 @@ impl Shared {
             audio: broadcast::channel(64).0,
             frame: AtomicU64::new(0),
             revision: AtomicU64::new(1),
+            states: crate::cdp::states::Slots::default(),
         }
     }
 

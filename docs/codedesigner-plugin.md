@@ -63,8 +63,11 @@ pack lists it as an emulator.
   frame streams of both screens, RGBA8 or PNG) and Input (the buttons, and
   the bottom screen's `touch` pointer) and Storage (the save chip as the
   slot `cart-save`: its formats are the chip types, stored as `.sav`
-  files; Create, Insert while paused, Flush; the chip cannot be ejected).
-  Saves are `<game>.sav` beside the game, written every second when they
+  files; Create, Insert while paused, Flush; the chip cannot be ejected)
+  and State (save states of the whole console, `Nds::save_state`: both
+  CPUs, every memory and device, the save chip; in slots 0–9 kept for the
+  session, in files, or inline; the ROM, firmware and BIOS are checked by
+  fingerprint, not stored). Saves are `<game>.sav` beside the game, written every second when they
   change. Requests become jobs that the emulation
   thread runs between slices; the console has one owner and no locks.
 - **`nds run game.nds --debug-server <port | address:port> [--port-file f]`**:
@@ -85,9 +88,10 @@ pack lists it as an emulator.
   `nds_search_start`, `nds_search_next`, `nds_search_undo`,
   `nds_search_results`, `nds_find_pointers`, `nds_snapshot`,
   `nds_snapshots`, `nds_snapshot_diff`, `nds_drop_snapshot`,
+  `nds_save_state`, `nds_load_state`, `nds_states`,
   `nds_screenshot` (PNG), `nds_press` and `nds_touch`; `nds_step` steps
   into, over or out.
-  `--readonly` leaves out the four that change the game.
+  `--readonly` leaves out the five that change the game.
 
 Capabilities claimed in `Describe`: `breakpoints.exec`,
 `breakpoints.memory`, `breakpoints.condition`, `breakpoints.log`,
@@ -95,7 +99,7 @@ Capabilities claimed in `Describe`: `breakpoints.exec`,
 `execution.frame-advance`, `execution.reset`, `memory.peek`,
 `code.disassemble`, `call-stack`, `search`, `snapshots`,
 `snapshots.history`, `input.inject`, `media.audio`, `media.frames.png`,
-`storage.create`. `Media.Audio` streams the sound as one chunk per frame
+`storage.create`, `state.save`, `state.load`. `Media.Audio` streams the sound as one chunk per frame
 (16-bit stereo, 32728 Hz).
 
 Game output: what a program prints through the emulator debug ports

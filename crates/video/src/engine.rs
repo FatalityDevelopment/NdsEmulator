@@ -243,6 +243,9 @@ fn to_argb([r, g, b]: [u32; 3]) -> u32 {
     0xFF00_0000 | scale(r) << 16 | scale(g) << 8 | scale(b)
 }
 
+// The line buffers are scratch, rewritten for every line drawn.
+nds_state::fields!(Engine { regs, affine, framebuffer });
+
 #[cfg(test)]
 mod tests {
     use super::{brightness, to_argb};

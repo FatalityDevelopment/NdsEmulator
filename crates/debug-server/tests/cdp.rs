@@ -19,8 +19,9 @@ use nds_debug_server::{
         execution_client::ExecutionClient, input_client::InputClient, media_client::MediaClient,
         memory_client::MemoryClient, registers_client::RegistersClient,
         search_client::SearchClient, session_client::SessionClient,
-        snapshots_client::SnapshotsClient, storage_client::StorageClient,
-        target_client::TargetClient, threads_client::ThreadsClient, trace_client::TraceClient,
+        snapshots_client::SnapshotsClient, state_client::StateClient,
+        storage_client::StorageClient, target_client::TargetClient, threads_client::ThreadsClient,
+        trace_client::TraceClient,
     },
 };
 use tokio_stream::StreamExt;
@@ -741,6 +742,119 @@ async fn the_save_chip_is_storage() {
     assert_eq!((file.len(), &file[0x10..0x13]), (64 << 10, &[1, 2, 3][..]));
     let eject = storage.eject(cdp::EjectStorageRequest { slot: "cart-save".into() }).await;
     assert_eq!(eject.unwrap_err().code(), tonic::Code::FailedPrecondition);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
+async fn save_states_go_to_slots_files_and_replies() {
+    let running = start_with("gfx3d");
+    let channel = channel(running.addr).await;
+    let mut target = TargetClient::new(channel.clone());
+    let mut session = SessionClient::new(channel.clone());
+    let mut execution = ExecutionClient::new(channel.clone());
+    // A state is over gRPC's default 4 MiB: clients take the server's limit.
+    let mut state = StateClient::new(channel.clone())
+        .max_decoding_message_size(nds_debug_server::MAX_MESSAGE_BYTES)
+        .max_encoding_message_size(nds_debug_server::MAX_MESSAGE_BYTES);
+    let dir = std::env::temp_dir().join(format!("nds-states-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("moment.state");
+
+    let hello = target
+        .hello(cdp::HelloRequest { client: "test".into(), protocol_versions: vec![] })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(hello.services.contains(&"consoledbg.v1.State".to_string()));
+    let description = target.describe(cdp::DescribeRequest {}).await.unwrap().into_inner();
+    for capability in ["state.save", "state.load"] {
+        assert!(description.capabilities.contains(&capability.to_string()), "{capability}");
+    }
+
+    let save = |target| cdp::SaveStateRequest { target: Some(target), with_screenshot: false };
+    let inline = |state: &mut StateClient<Channel>| {
+        let request = save(cdp::save_state_request::Target::Inline(true));
+        let mut state = state.clone();
+        async move { state.save(request).await.unwrap().into_inner().data }
+    };
+    let load = |source| cdp::LoadStateRequest { source: Some(source) };
+    let frame = |session: &mut SessionClient<Channel>| {
+        let mut session = session.clone();
+        async move { session.status(cdp::StatusRequest {}).await.unwrap().into_inner().frame }
+    };
+
+    // Saved while running: to a slot, a file and the reply.
+    let saved = state
+        .save(save(cdp::save_state_request::Target::Slot(0)))
+        .await
+        .unwrap()
+        .into_inner()
+        .state
+        .unwrap();
+    assert_eq!(saved.slot, Some(0));
+    assert!(saved.size > 4 << 20, "main RAM alone is 4 MiB");
+    execution.pause(cdp::PauseRequest {}).await.unwrap();
+    let at = frame(&mut session).await;
+    let moment = inline(&mut state).await;
+    assert!(moment.starts_with(nds_system::STATE_MAGIC));
+    let written = state
+        .save(save(cdp::save_state_request::Target::Path(path.display().to_string())))
+        .await
+        .unwrap()
+        .into_inner()
+        .state
+        .unwrap();
+    assert_eq!(written.size, moment.len() as u64);
+    assert_eq!(std::fs::read(&path).unwrap(), moment);
+
+    // Five frames on, then back: paused at the saved moment, and the same
+    // five frames again give the same console.
+    execution.frame_advance(cdp::FrameAdvanceRequest { count: 5 }).await.unwrap();
+    let later = inline(&mut state).await;
+    assert_ne!(later, moment);
+    state.load(load(cdp::load_state_request::Source::Data(moment.clone()))).await.unwrap();
+    let status = session.status(cdp::StatusRequest {}).await.unwrap().into_inner();
+    assert_eq!((status.state, status.frame), (cdp::RunState::Paused as i32, at));
+    assert_eq!(inline(&mut state).await, moment);
+    execution.frame_advance(cdp::FrameAdvanceRequest { count: 5 }).await.unwrap();
+    assert_eq!(inline(&mut state).await, later, "a loaded state runs on as the saved one did");
+
+    // From the file, and from the slot saved while running.
+    state
+        .load(load(cdp::load_state_request::Source::Path(path.display().to_string())))
+        .await
+        .unwrap();
+    assert_eq!(frame(&mut session).await, at);
+    state.load(load(cdp::load_state_request::Source::Slot(0))).await.unwrap();
+    assert!(frame(&mut session).await <= at);
+
+    let listed = state.list(cdp::ListStatesRequest {}).await.unwrap().into_inner().states;
+    assert_eq!(listed.iter().map(|s| s.slot).collect::<Vec<_>>(), [Some(0)]);
+
+    // What does not load leaves the console as it was.
+    let before = inline(&mut state).await;
+    let garbage = state.load(load(cdp::load_state_request::Source::Data(b"junk".to_vec())));
+    assert_eq!(garbage.await.unwrap_err().code(), tonic::Code::FailedPrecondition);
+    let empty = state.load(load(cdp::load_state_request::Source::Slot(1))).await;
+    assert_eq!(empty.unwrap_err().code(), tonic::Code::NotFound);
+    let far = state.save(save(cdp::save_state_request::Target::Slot(10))).await;
+    assert_eq!(far.unwrap_err().code(), tonic::Code::OutOfRange);
+    assert_eq!(inline(&mut state).await, before);
+
+    // Deleting: slots, and files only if they are states.
+    let delete = |target| cdp::DeleteStateRequest { target: Some(target) };
+    state.delete(delete(cdp::delete_state_request::Target::Slot(0))).await.unwrap();
+    assert!(state.list(cdp::ListStatesRequest {}).await.unwrap().into_inner().states.is_empty());
+    let other = dir.join("notes.txt");
+    std::fs::write(&other, "not a state").unwrap();
+    let refused =
+        state.delete(delete(cdp::delete_state_request::Target::Path(other.display().to_string())));
+    assert_eq!(refused.await.unwrap_err().code(), tonic::Code::FailedPrecondition);
+    state
+        .delete(delete(cdp::delete_state_request::Target::Path(path.display().to_string())))
+        .await
+        .unwrap();
+    assert!(!path.exists() && other.exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

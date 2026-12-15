@@ -308,6 +308,29 @@ impl Spu {
     }
 }
 
+nds_state::fields!(Capture { control, destination, length, active, position, ticks });
+
+/// The registers and every channel's and capture unit's progress. The
+/// output not yet taken is the host's: a load drops it, so the sound
+/// heard next is the loaded moment's.
+impl nds_state::State for Spu {
+    fn save(&self, w: &mut nds_state::Writer) {
+        self.channels.save(w);
+        self.captures.save(w);
+        (self.control, self.bias, self.quiet).save(w);
+    }
+
+    fn load(&mut self, r: &mut nds_state::Reader<'_>) -> Result<(), nds_state::Error> {
+        self.channels.load(r)?;
+        self.captures.load(r)?;
+        let mut registers = (self.control, self.bias, self.quiet);
+        registers.load(r)?;
+        (self.control, self.bias, self.quiet) = registers;
+        self.output.clear();
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

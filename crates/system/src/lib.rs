@@ -29,6 +29,7 @@ pub mod rtc;
 pub mod scheduler;
 mod sound_tables;
 pub mod spi;
+mod state;
 pub mod timers;
 
 pub use boot::{HEADER_ADDRESS, USER_SETTINGS_ADDRESS};
@@ -37,6 +38,7 @@ pub use firmware::user_settings;
 pub use nds::{Access, Clock, Config, Nds, Probe, SLICE};
 pub use nds_spu as spu;
 pub use nds_video::{self as video, vram};
+pub use state::{MAGIC as STATE_MAGIC, StateError, VERSION as STATE_VERSION};
 
 /// Button bits for [`Nds::set_buttons`] (1 = pressed).
 pub mod keys {

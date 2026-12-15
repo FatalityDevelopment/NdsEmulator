@@ -30,7 +30,8 @@ GBATEK, with PX86-NintendoDS (our C# DS emulator) as the closest reference.
 | `arm` ✱ | `nds-arm` | `Arm`: the interpreter for both cores (`Model::Arm9` / `Model::Arm7`), the `Bus` trait, ARM and Thumb state, CP15, modes and banked registers, exceptions, halting, the disassembler and the assembler (`asm`: ARM and Thumb, labels, literal pools) |
 | `cds` ✱ | `nds-cds` | Code Designer Script (the DS dialect): preprocessor, statement lowering, two-pass assembly to Action Replay DS codes, patch words and debugger sidecars; `nds cds` and Studio's CDS editor use it |
 | `cart` ✱ | `nds-cart` | `.nds` header, CRC16, NitroFS; later the card protocol, KEY1, backup memory and save-type detection |
-| `system` | `nds-system` | `Nds`: both buses (ARM9 and ARM7 memory maps, I/O dispatch), the scheduler, IRQ, timers, DMA, IPC, maths, keypad, LCD timing, WRAM banking, the cartridge slot and its save chip, the SPI bus (firmware flash, touch screen, power manager), the RTC, direct boot, the HLE BIOS |
+| `state` ✱ | `nds-state` | Save state encoding: the `State` trait, a little-endian writer and reader with named, length-checked sections, image fingerprints |
+| `system` | `nds-system` | `Nds`: both buses (ARM9 and ARM7 memory maps, I/O dispatch), the scheduler, IRQ, timers, DMA, IPC, maths, keypad, LCD timing, WRAM banking, the cartridge slot and its save chip, the SPI bus (firmware flash, touch screen, power manager), the RTC, direct boot, the HLE BIOS, save states of the whole console |
 | `video` ✱ | `nds-video` | VRAM banking, the 2D engines, display capture, the 3D geometry engine and rasterizer |
 | `spu` ✱ | `nds-spu` | `Spu`: the 16 sound channels (PCM8/16, IMA-ADPCM, PSG, noise), the mixer, the two capture units and the output buffer; it reads sample data through a `Memory` trait the system implements with the ARM7's map |
 | `wifi` | `nds-wifi` | The wireless MAC/BB/RF registers, local and online play |
@@ -40,7 +41,7 @@ GBATEK, with PX86-NintendoDS (our C# DS emulator) as the closest reference.
 | `frontend` ✱ | `nds` | The CLI: `nds info`, `nds disasm`, `nds run` (headless, `--screenshot`, `--debug-server`), `nds mcp`, `nds cds`; later the window |
 
 Dependencies point down the table: `system` uses `arm`, `cart`, `video`,
-`spu`, `wifi`; `debug` uses `system`; nothing below `debug-server` knows the
+`spu`, `wifi` (and `state`, which those below `cart` use too); `debug` uses `system`; nothing below `debug-server` knows the
 debugger exists.
 
 ## Main loop (planned)

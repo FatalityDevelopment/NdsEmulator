@@ -44,6 +44,8 @@ pub struct Slot {
     remaining: u32,
     /// Bytes read so far in the transfer.
     transferred: u32,
+    /// The image's fingerprint, once a save state asked for it.
+    rom_fingerprint: std::sync::OnceLock<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -64,6 +66,14 @@ impl Slot {
     /// Inserts a card image (empty: no card).
     pub fn insert(&mut self, rom: Vec<u8>) {
         self.rom = rom;
+        self.rom_fingerprint = std::sync::OnceLock::new();
+    }
+
+    /// The inserted card's [fingerprint](nds_state::fingerprint), which
+    /// save states hold instead of the image.
+    #[must_use]
+    pub fn rom_fingerprint(&self) -> u64 {
+        *self.rom_fingerprint.get_or_init(|| nds_state::fingerprint(&self.rom))
     }
 
     /// The inserted card's image (empty: no card).
@@ -197,6 +207,21 @@ impl Slot {
         (value, false)
     }
 }
+
+nds_state::unit_enum!(Command { Command::None, Command::Read, Command::ChipId, Command::Dummy });
+// The card's image is the host's, checked by fingerprint instead (see
+// `Nds::save_state`).
+nds_state::fields!(Slot {
+    backup,
+    spi_control,
+    spi_data,
+    rom_control,
+    command,
+    command_kind,
+    address,
+    remaining,
+    transferred,
+});
 
 #[cfg(test)]
 mod tests {

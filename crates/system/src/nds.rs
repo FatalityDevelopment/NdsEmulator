@@ -177,10 +177,10 @@ pub struct Nds {
     /// Memory and devices.
     pub hw: Hardware,
     /// Each CPU's time, in ARM9 cycles.
-    time: [u64; 2],
-    hle: [Hle; 2],
+    pub(crate) time: [u64; 2],
+    pub(crate) hle: [Hle; 2],
     /// The end of a slice a probe stopped, to be finished first.
-    slice_end: Option<u64>,
+    pub(crate) slice_end: Option<u64>,
 }
 
 impl Default for Nds {

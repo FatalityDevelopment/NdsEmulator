@@ -245,6 +245,21 @@ impl Cp15 {
     }
 }
 
+nds_state::fields!(Cp15 {
+    control,
+    data_cache_bits,
+    instruction_cache_bits,
+    write_buffer_bits,
+    data_permissions,
+    instruction_permissions,
+    regions,
+    data_lockdown,
+    instruction_lockdown,
+    dtcm_region,
+    itcm_region,
+    process_id,
+});
+
 #[cfg(test)]
 mod tests {
     use super::{Cp15, Effect, compact_permissions, expand_permissions, region_size};

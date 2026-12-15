@@ -337,6 +337,24 @@ impl Date {
     }
 }
 
+nds_state::fields!(Rtc {
+    pins,
+    selected,
+    bit,
+    byte,
+    index,
+    command,
+    reading,
+    output,
+    buffer,
+    status1,
+    status2,
+    adjust,
+    free,
+    alarms,
+    base,
+});
+
 #[cfg(test)]
 mod tests {
     use super::*;

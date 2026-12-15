@@ -726,6 +726,9 @@ dependencies = [
 [[package]]
 name = "nds-arm"
 version = "0.1.0"
+dependencies = [
+ "nds-state",
+]
 
 [[package]]
 name = "nds-cart"
@@ -783,6 +786,13 @@ dependencies = [
 [[package]]
 name = "nds-spu"
 version = "0.1.0"
+dependencies = [
+ "nds-state",
+]
+
+[[package]]
+name = "nds-state"
+version = "0.1.0"
 
 [[package]]
 name = "nds-system"
@@ -791,6 +801,7 @@ dependencies = [
  "nds-arm",
  "nds-cart",
  "nds-spu",
+ "nds-state",
  "nds-video",
  "nds-wifi",
 ]
@@ -798,10 +809,16 @@ dependencies = [
 [[package]]
 name = "nds-video"
 version = "0.1.0"
+dependencies = [
+ "nds-state",
+]
 
 [[package]]
 name = "nds-wifi"
 version = "0.1.0"
+dependencies = [
+ "nds-state",
+]
 
 [[package]]
 name = "num-traits"

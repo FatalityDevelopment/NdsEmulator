@@ -12,7 +12,7 @@ use super::Vertex;
 pub(crate) const MAX: usize = 10;
 
 /// A polygon's vertices, stored inline.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Vertices {
     vertices: [Vertex; MAX],
     len: usize,
@@ -113,6 +113,8 @@ fn interpolate(a: &Vertex, b: &Vertex, numerator: i64, denominator: i64) -> Vert
         ..Vertex::default()
     }
 }
+
+nds_state::fields!(Vertices { vertices, len });
 
 #[cfg(test)]
 mod tests {

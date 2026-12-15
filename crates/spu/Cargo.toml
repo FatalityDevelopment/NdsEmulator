@@ -8,6 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+nds-state = { path = "../state" }
 
 [lints]
 workspace = true

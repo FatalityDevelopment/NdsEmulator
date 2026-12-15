@@ -438,6 +438,49 @@ impl Backup {
     }
 }
 
+nds_state::fields!(Detection { bytes, times });
+
+/// The chip's type, contents and command in progress. A load that changes
+/// the contents marks them [dirty](Backup::dirty), so the host writes the
+/// loaded save to its file.
+impl nds_state::State for Backup {
+    fn save(&self, w: &mut nds_state::Writer) {
+        let save_type = self
+            .save_type
+            .map_or(u8::MAX, |t| SaveType::ALL.iter().position(|&a| a == t).expect("listed") as u8);
+        save_type.save(w);
+        self.data.as_slice().save(w);
+        (self.command, self.step, self.address, self.write_enabled).save(w);
+        self.status.save(w);
+        self.detection.save(w);
+    }
+
+    fn load(&mut self, r: &mut nds_state::Reader<'_>) -> Result<(), nds_state::Error> {
+        let mut save_type = 0u8;
+        save_type.load(r)?;
+        self.save_type = match save_type {
+            u8::MAX => None,
+            n => Some(
+                *SaveType::ALL
+                    .get(usize::from(n))
+                    .ok_or_else(|| nds_state::Error::invalid(format!("no save type {n}")))?,
+            ),
+        };
+        let len = r.length()?;
+        let data = r.bytes(len)?;
+        if data != self.data.as_slice() {
+            self.data = data.to_vec();
+            self.dirty = true;
+            self.changes += 1;
+        }
+        let mut command = (self.command, self.step, self.address, self.write_enabled);
+        command.load(r)?;
+        (self.command, self.step, self.address, self.write_enabled) = command;
+        self.status.load(r)?;
+        self.detection.load(r)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
