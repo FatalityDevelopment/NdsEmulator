@@ -2,7 +2,8 @@
 //!
 //! Served: Target, Session, Execution, Breakpoints, Memory, Registers,
 //! Code, Threads (call stacks), Search, Snapshots, Media, Input and
-//! Storage (the save chip), Cheats and Trace (execution and access traces). Methods for features the DS does not have yet
+//! Storage (the save chip), State (save states of the whole console),
+//! Cheats and Trace (execution and access traces). Methods for features the DS does not have yet
 //! (the assembler, audio) answer UNIMPLEMENTED, and Describe's
 //! capabilities leave them out so clients grey them out.
 
@@ -11,6 +12,7 @@ mod debug;
 pub(crate) mod describe;
 mod media;
 mod search;
+pub(crate) mod states;
 mod storage;
 mod threads;
 mod trace;
@@ -40,6 +42,7 @@ use crate::{
         search_server::SearchServer,
         session_server::{Session, SessionServer},
         snapshots_server::SnapshotsServer,
+        state_server::StateServer,
         storage_server::StorageServer,
         target_server::{Target, TargetServer},
         threads_server::ThreadsServer,
@@ -51,7 +54,7 @@ use crate::{
 const VERSION: &str = "1.0";
 
 /// The services served, for `Hello`.
-const SERVICES: [&str; 15] = [
+const SERVICES: [&str; 16] = [
     "consoledbg.v1.Target",
     "consoledbg.v1.Session",
     "consoledbg.v1.Execution",
@@ -65,13 +68,14 @@ const SERVICES: [&str; 15] = [
     "consoledbg.v1.Media",
     "consoledbg.v1.Input",
     "consoledbg.v1.Storage",
+    "consoledbg.v1.State",
     "consoledbg.v1.Cheats",
     "consoledbg.v1.Trace",
 ];
 
 /// Optional features implemented (see the protocol's capabilities.md).
 /// Every one holds for both CPUs.
-pub(crate) const CAPABILITIES: [&str; 23] = [
+pub(crate) const CAPABILITIES: [&str; 25] = [
     "breakpoints.exec",
     "breakpoints.memory",
     "breakpoints.condition",
@@ -92,6 +96,8 @@ pub(crate) const CAPABILITIES: [&str; 23] = [
     "media.audio",
     "media.frames.png",
     "storage.create",
+    "state.save",
+    "state.load",
     "cheats.native",
     "trace.execution",
     "trace.access",
@@ -132,6 +138,7 @@ impl Cdp {
             .add_service(limited!(MediaServer, self.clone()))
             .add_service(limited!(InputServer, self.clone()))
             .add_service(limited!(StorageServer, self.clone()))
+            .add_service(limited!(StateServer, self.clone()))
             .add_service(limited!(CheatsServer, self.clone()))
             .add_service(limited!(TraceServer, self));
         routes.routes()

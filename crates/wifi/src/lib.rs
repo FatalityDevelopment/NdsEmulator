@@ -368,6 +368,8 @@ impl Wifi {
     }
 }
 
+nds_state::fields!(Wifi { regs, ram, bb, rf, random, count, since });
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1163,6 +1163,105 @@ impl Hardware {
         spu.write32(0x104, 0x0200, 0xFFFF, &mut memory); // SOUNDBIAS
         self.slot.spi_control = 0x8000;
     }
+
+    // ── Save states ─────────────────────────────────────────────────────
+
+    /// Appends the memories and devices to a save state, one section per
+    /// part (see [`Nds::save_state`](crate::Nds::save_state)). The BIOS
+    /// images are not in it, and nor are the tables derived from
+    /// registers (the TCM and WRAM maps, VRAM's mapping).
+    pub(crate) fn save_state(&self, w: &mut nds_state::Writer) {
+        use nds_state::State;
+        w.section("memory", |w| {
+            self.main_ram.save(w);
+            self.shared_wram.save(w);
+            self.arm7_wram.save(w);
+            self.itcm.save(w);
+            self.dtcm.save(w);
+            self.palette.save(w);
+            self.oam.save(w);
+        });
+        w.section("vram", |w| self.vram.save(w));
+        w.section("2d", |w| self.engines.save(w));
+        w.section("3d", |w| self.gpu3d.save(w));
+        w.section("sound", |w| {
+            self.spu.save(w);
+            self.sound_time.save(w);
+        });
+        w.section("wifi", |w| self.wifi.save(w));
+        w.section("scheduler", |w| self.scheduler.save(w));
+        w.section("irq", |w| self.irq.save(w));
+        w.section("timers", |w| self.timers.save(w));
+        w.section("dma", |w| self.dma.save(w));
+        w.section("ipc", |w| self.ipc.save(w));
+        w.section("maths", |w| self.maths.save(w));
+        w.section("lcd", |w| self.lcd.save(w));
+        w.section("control", |w| {
+            (self.keyinput, self.extkeyin, self.keycnt, self.rcnt).save(w);
+            (self.exmemcnt, self.wramcnt, self.postflg).save(w);
+            (self.powcnt1, self.powcnt2).save(w);
+        });
+        w.section("slot", |w| self.slot.save(w));
+        w.section("spi", |w| self.spi.save(w));
+        w.section("rtc", |w| self.rtc.save(w));
+        w.section("debug-output", |w| self.debug_output.save(w));
+    }
+
+    /// Loads what [`Hardware::save_state`] wrote and rebuilds the tables
+    /// derived from registers. The TCM map follows CP15, which is the
+    /// ARM9's: the caller maps it once the ARM9 is loaded.
+    pub(crate) fn load_state(
+        &mut self,
+        r: &mut nds_state::Reader<'_>,
+    ) -> Result<(), nds_state::Error> {
+        use nds_state::State;
+        r.section("memory", |r| {
+            self.main_ram.load(r)?;
+            self.shared_wram.load(r)?;
+            self.arm7_wram.load(r)?;
+            self.itcm.load(r)?;
+            self.dtcm.load(r)?;
+            self.palette.load(r)?;
+            self.oam.load(r)
+        })?;
+        r.section("vram", |r| self.vram.load(r))?;
+        r.section("2d", |r| self.engines.load(r))?;
+        r.section("3d", |r| self.gpu3d.load(r))?;
+        r.section("sound", |r| {
+            self.spu.load(r)?;
+            self.sound_time.load(r)
+        })?;
+        r.section("wifi", |r| self.wifi.load(r))?;
+        r.section("scheduler", |r| self.scheduler.load(r))?;
+        r.section("irq", |r| self.irq.load(r))?;
+        r.section("timers", |r| self.timers.load(r))?;
+        r.section("dma", |r| self.dma.load(r))?;
+        r.section("ipc", |r| self.ipc.load(r))?;
+        r.section("maths", |r| self.maths.load(r))?;
+        r.section("lcd", |r| self.lcd.load(r))?;
+        r.section("control", |r| {
+            let mut keys = (self.keyinput, self.extkeyin, self.keycnt, self.rcnt);
+            keys.load(r)?;
+            (self.keyinput, self.extkeyin, self.keycnt, self.rcnt) = keys;
+            let mut memory = (self.exmemcnt, self.wramcnt, self.postflg);
+            memory.load(r)?;
+            (self.exmemcnt, self.wramcnt, self.postflg) = memory;
+            let mut power = (self.powcnt1, self.powcnt2);
+            power.load(r)?;
+            (self.powcnt1, self.powcnt2) = power;
+            Ok(())
+        })?;
+        r.section("slot", |r| self.slot.load(r))?;
+        r.section("spi", |r| self.spi.load(r))?;
+        r.section("rtc", |r| self.rtc.load(r))?;
+        r.section("debug-output", |r| self.debug_output.load(r))?;
+        self.set_wramcnt(self.wramcnt);
+        // Between instructions, outside any transfer.
+        self.halt7 = false;
+        self.io_touched = false;
+        self.dma_active = false;
+        Ok(())
+    }
 }
 
 /// ARM9 cycles per sound sample: 1024 system cycles.

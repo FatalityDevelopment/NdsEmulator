@@ -218,6 +218,9 @@ pub(crate) fn read_string(mut byte: impl FnMut(u32) -> u8, address: u32) -> Stri
     text
 }
 
+// The lines finished are the host's to take.
+nds_state::fields!(DebugOutput { pending, to_expand, last_clocks });
+
 #[cfg(test)]
 mod tests {
     use super::*;

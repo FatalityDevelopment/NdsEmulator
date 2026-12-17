@@ -105,6 +105,66 @@ impl Scheduler {
     }
 }
 
+/// Saved as a kind byte and the timer number.
+impl nds_state::State for Event {
+    fn save(&self, w: &mut nds_state::Writer) {
+        let (kind, n) = match *self {
+            Self::HBlank => (0u8, 0u8),
+            Self::LineEnd => (1, 0),
+            Self::Timer9(n) => (2, n),
+            Self::Timer7(n) => (3, n),
+            Self::Sound => (4, 0),
+            Self::CartWord => (5, 0),
+        };
+        (kind, n).save(w);
+    }
+
+    fn load(&mut self, r: &mut nds_state::Reader<'_>) -> Result<(), nds_state::Error> {
+        let mut saved = (0u8, 0u8);
+        saved.load(r)?;
+        *self = match saved {
+            (0, _) => Self::HBlank,
+            (1, _) => Self::LineEnd,
+            (2, n @ 0..4) => Self::Timer9(n),
+            (3, n @ 0..4) => Self::Timer7(n),
+            (4, _) => Self::Sound,
+            (5, _) => Self::CartWord,
+            (kind, n) => {
+                return Err(nds_state::Error::invalid(format!("no event {kind}/{n}")));
+            }
+        };
+        Ok(())
+    }
+}
+
+/// The clock and the pending events, in their order (which breaks ties
+/// between events due at the same time).
+impl nds_state::State for Scheduler {
+    fn save(&self, w: &mut nds_state::Writer) {
+        self.now.save(w);
+        w.length(self.events.len());
+        for (time, event) in &self.events {
+            (*time, *event).save(w);
+        }
+    }
+
+    fn load(&mut self, r: &mut nds_state::Reader<'_>) -> Result<(), nds_state::Error> {
+        self.now.load(r)?;
+        let len = r.length()?;
+        self.events.clear();
+        for _ in 0..len {
+            let mut entry = (0u64, Event::HBlank);
+            entry.load(r)?;
+            if self.events.iter().any(|(_, e)| *e == entry.1) {
+                return Err(nds_state::Error::invalid(format!("{:?} is pending twice", entry.1)));
+            }
+            self.events.push(entry);
+        }
+        self.recompute();
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Event, Scheduler};

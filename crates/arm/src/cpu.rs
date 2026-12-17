@@ -429,3 +429,19 @@ impl Arm {
         }
     }
 }
+
+// The core between instructions; the model is the console's to check.
+nds_state::fields!(Arm {
+    r,
+    cpsr,
+    hi_regs,
+    sp_lr,
+    spsr,
+    branched,
+    stop_run,
+    vector_base,
+    irq_line,
+    halted,
+    cp15,
+    cycles,
+});

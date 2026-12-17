@@ -309,6 +309,10 @@ pub fn user_settings() -> [u8; 0x70] {
     s
 }
 
+// The chip's command in progress. Its contents are the host's image,
+// checked by fingerprint instead (see `Nds::save_state`).
+nds_state::fields!(Firmware { command, step, address, write_enabled });
+
 #[cfg(test)]
 mod tests {
     use super::*;

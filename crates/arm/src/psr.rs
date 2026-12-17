@@ -215,6 +215,8 @@ impl Psr {
     }
 }
 
+nds_state::fields!(Psr { 0 });
+
 #[cfg(test)]
 mod tests {
     use super::{Mode, Psr, bits};

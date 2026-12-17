@@ -344,6 +344,21 @@ fn destination(bank: usize, mst: u8, ofs: usize) -> Option<(Region, usize)> {
     })
 }
 
+/// The banks' contents and VRAMCNT; the mapping is rebuilt from VRAMCNT.
+impl nds_state::State for Vram {
+    fn save(&self, w: &mut nds_state::Writer) {
+        self.data.save(w);
+        self.control.save(w);
+    }
+
+    fn load(&mut self, r: &mut nds_state::Reader<'_>) -> Result<(), nds_state::Error> {
+        self.data.load(r)?;
+        self.control.load(r)?;
+        self.remap();
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::Vram;

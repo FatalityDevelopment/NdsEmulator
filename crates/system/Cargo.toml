@@ -11,6 +11,7 @@ repository.workspace = true
 nds-arm = { path = "../arm" }
 nds-cart = { path = "../cart" }
 nds-spu = { path = "../spu" }
+nds-state = { path = "../state" }
 nds-video = { path = "../video" }
 nds-wifi = { path = "../wifi" }
 
