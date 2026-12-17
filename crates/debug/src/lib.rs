@@ -16,6 +16,7 @@
 //! - [`search`]: value scans, pointer chains and memory snapshots.
 //! - [`png`]: a small PNG encoder for screenshots.
 //! - [`cheats`]: the cheat engine (Action Replay DS and raw codes).
+//! - [`trace`]: execution and memory access traces, and coverage.
 
 pub mod cheats;
 mod cpu;
@@ -28,6 +29,7 @@ pub mod registers;
 pub mod search;
 pub mod space;
 pub mod stack;
+pub mod trace;
 
 pub use cpu::Cpu;
 pub use debugger::{

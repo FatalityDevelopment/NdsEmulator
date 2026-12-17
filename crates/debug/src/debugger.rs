@@ -32,7 +32,13 @@ use std::collections::BTreeMap;
 use nds_arm::Arm;
 use nds_system::{Access, Nds, Probe, lcd::FRAME_CYCLES, scheduler::ARM9_CLOCK};
 
-use crate::{Cpu, disasm, expr::Env, expr::Expr, registers, space, stack};
+use crate::{
+    Cpu, disasm,
+    expr::Env,
+    expr::Expr,
+    registers, space, stack,
+    trace::{Trace, TraceKind},
+};
 
 /// How long a step may run before giving up: a CPU halted until VBlank
 /// wakes within a frame.
@@ -292,6 +298,10 @@ pub struct Debugger {
     counted: [Option<u32>; 2],
     next_id: u64,
     events: Vec<Event>,
+    /// The trace, if one was started (see [`crate::trace`]).
+    trace: Option<Trace>,
+    /// The frame the slice being run started in, for trace records.
+    frame: u64,
 }
 
 impl Debugger {
@@ -319,6 +329,7 @@ impl Debugger {
         !self.breakpoints.is_empty()
             || self.run_to.iter().any(Option::is_some)
             || self.steps.iter().any(Option::is_some)
+            || self.trace.as_ref().is_some_and(|t| t.running)
     }
 
     fn stop(&mut self, nds: &Nds, stop: Stop) -> Pause {
@@ -363,6 +374,7 @@ impl Debugger {
                 nds.run_slice();
                 continue;
             }
+            self.frame = nds.frames();
             let mut check = Check { debugger: self, verdict: None };
             if nds.run_slice_probed(&mut check).is_some() {
                 let stop = match check.verdict.take() {
@@ -571,12 +583,48 @@ impl Debugger {
         self.breakpoints.values()
     }
 
+    // ── Traces ──────────────────────────────────────────────────────────
+
+    /// Starts a trace of `cpus` (both when empty), ending any other;
+    /// returns its id. An access trace records the accesses to `ranges`;
+    /// an execution trace the instructions run in them (all when empty).
+    pub fn start_trace(
+        &mut self,
+        kind: TraceKind,
+        cpus: &[Cpu],
+        ranges: Vec<(u32, u32)>,
+        limit: usize,
+    ) -> u64 {
+        self.next_id += 1;
+        self.trace = Some(Trace::new(self.next_id, kind, cpus, ranges, limit));
+        self.next_id
+    }
+
+    /// Stops trace `id`; how many records it kept, or `None` for no such
+    /// trace.
+    pub fn stop_trace(&mut self, id: u64) -> Option<usize> {
+        let t = self.trace.as_mut().filter(|t| t.id == id)?;
+        t.running = false;
+        Some(t.records.len())
+    }
+
+    /// Trace `id`.
+    #[must_use]
+    pub fn trace(&self, id: u64) -> Option<&Trace> {
+        self.trace.as_ref().filter(|t| t.id == id)
+    }
+
     /// Checks `cpu`'s next instruction: whether to stop there, or weigh
     /// its breakpoints first.
     fn check(&mut self, cpu: Cpu, arm: &Arm) -> Option<Verdict> {
         let c = cpu.index();
         let pc = arm.pc();
         let skip = self.skip[c].take() == Some(pc);
+        // An instruction checked again after a stop or a weighing was
+        // recorded the first time.
+        if !skip && let Some(t) = &mut self.trace {
+            t.instruction(cpu, pc, self.frame);
+        }
         if self.counted[c].take() != Some(pc)
             && let Some(left) = self.steps[c]
         {
@@ -691,6 +739,9 @@ impl Debugger {
     /// Records the watchpoints an access by the instruction at `pc` hits,
     /// to weigh once the instruction has run.
     fn check_access(&mut self, cpu: Cpu, pc: u32, access: Access) {
+        if let Some(t) = &mut self.trace {
+            t.access(cpu, pc, access, self.frame);
+        }
         for &id in &self.watches {
             if self.breakpoints.get(&id).is_some_and(|w| w.watches(cpu, &access)) {
                 self.watch_hits.push((id, WatchHit { cpu, pc, access }));
@@ -777,6 +828,7 @@ impl Probe for Check<'_> {
 
     fn watching(&self) -> bool {
         !self.debugger.watches.is_empty()
+            || self.debugger.trace.as_ref().is_some_and(|t| t.recording(TraceKind::Access))
     }
 
     fn access(&mut self, cpu: usize, pc: u32, access: Access) {

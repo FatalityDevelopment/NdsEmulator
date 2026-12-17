@@ -20,7 +20,7 @@ use nds_debug_server::{
         memory_client::MemoryClient, registers_client::RegistersClient,
         search_client::SearchClient, session_client::SessionClient,
         snapshots_client::SnapshotsClient, storage_client::StorageClient,
-        target_client::TargetClient, threads_client::ThreadsClient,
+        target_client::TargetClient, threads_client::ThreadsClient, trace_client::TraceClient,
     },
 };
 use tokio_stream::StreamExt;
@@ -344,6 +344,110 @@ async fn watchpoints_report_the_access() {
     }
     breakpoints.remove(cdp::RemoveBreakpointRequest { id: set.id }).await.unwrap();
     execution.resume(cdp::ResumeRequest {}).await.unwrap();
+}
+
+#[tokio::test]
+async fn traces_record_main_ram_accesses_while_running() {
+    let running = start();
+    let channel = channel(running.addr).await;
+    let mut target = TargetClient::new(channel.clone());
+    let mut trace = TraceClient::new(channel.clone());
+    let description = target.describe(cdp::DescribeRequest {}).await.unwrap().into_inner();
+    for capability in ["trace.access", "trace.execution"] {
+        assert!(description.capabilities.iter().any(|c| c == capability), "{capability}");
+    }
+
+    // Every access to main RAM, by either CPU, for a moment; the console keeps running.
+    let id = trace
+        .start(cdp::StartTraceRequest {
+            kind: cdp::TraceKind::Access.into(),
+            ranges: vec![cdp::AddressRange {
+                space: "main-ram".into(),
+                address: 0,
+                length: 0x40_0000,
+            }],
+            limit: 1000,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .id;
+    // Traced frames run slowly in a debug build: wait for the first records.
+    for _ in 0..200 {
+        let first = trace
+            .records(cdp::TraceRecordsRequest { id: id.clone(), offset: 0, limit: 1 })
+            .await
+            .unwrap()
+            .into_inner()
+            .collect::<Vec<_>>()
+            .await;
+        if !first.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let kept =
+        trace.stop(cdp::StopTraceRequest { id: id.clone() }).await.unwrap().into_inner().records;
+    assert!(kept > 0, "systest touches main RAM every frame");
+    let records: Vec<cdp::TraceRecord> = trace
+        .records(cdp::TraceRecordsRequest { id: id.clone(), offset: 0, limit: 10 })
+        .await
+        .unwrap()
+        .into_inner()
+        .collect::<Result<_, _>>()
+        .await
+        .unwrap();
+    assert_eq!(records.len(), kept.min(10) as usize);
+    for (i, r) in records.iter().enumerate() {
+        assert_eq!(r.index, i as u64);
+        let access = r.access.as_ref().unwrap();
+        let at = access.address.as_ref().unwrap();
+        assert_eq!(at.space, r.cpu);
+        assert_eq!(at.address >> 22, 0x0200_0000 >> 22, "{:#x}", at.address);
+        assert_eq!(access.value.as_ref().unwrap().bytes.len(), access.length as usize);
+    }
+
+    // An execution trace of the ARM9 alone, with coverage.
+    let id = trace
+        .start(cdp::StartTraceRequest {
+            kind: cdp::TraceKind::Execution.into(),
+            cpus: vec!["arm9".into()],
+            limit: 100,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .id;
+    let mut coverage = Vec::new();
+    for _ in 0..200 {
+        coverage = trace
+            .coverage(cdp::CoverageRequest { id: id.clone() })
+            .await
+            .unwrap()
+            .into_inner()
+            .entries;
+        if !coverage.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    trace.stop(cdp::StopTraceRequest { id }).await.unwrap();
+    assert!(!coverage.is_empty());
+    assert!(coverage.iter().all(|e| e.cpu == "arm9" && e.count > 0));
+
+    // An access trace needs ranges; a memory off a bus needs its CPU.
+    for request in [
+        cdp::StartTraceRequest { kind: cdp::TraceKind::Access.into(), ..Default::default() },
+        cdp::StartTraceRequest {
+            kind: cdp::TraceKind::Access.into(),
+            ranges: vec![cdp::AddressRange { space: "dtcm".into(), address: 0, length: 4 }],
+            ..Default::default()
+        },
+    ] {
+        assert_eq!(trace.start(request).await.unwrap_err().code(), tonic::Code::InvalidArgument);
+    }
 }
 
 #[tokio::test]

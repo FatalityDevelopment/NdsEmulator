@@ -8,6 +8,7 @@ use nds_debug::{
     Action, Breakpoint, Cpu, Debugger, Event, Kind, StopReason,
     disasm::{self, Flow},
     stack,
+    trace::TraceKind,
 };
 use nds_system::{Nds, lcd::FRAME_CYCLES};
 
@@ -390,4 +391,34 @@ fn thumb_call_stacks() {
             (0x0200_0004, true, None)
         ]
     );
+}
+
+#[test]
+fn traces_record_accesses_and_instructions_without_stopping() {
+    // ldrh r2, [r0, #2]; str r1, [r0]; strb r1, [r0, #1]; b .
+    let (mut nds, mut debugger) = program(&[0xE1D0_20B2, 0xE580_1000, 0xE5C0_1001, 0xEAFF_FFFE]);
+    nds.arm9.set_reg(0, 0x0240_0100); // a mirror of 0x0200_0100
+    nds.arm9.set_reg(1, 0x1234_5678);
+    let id =
+        debugger.start_trace(TraceKind::Access, &[Cpu::Arm9], vec![(0x0200_0100, 0x0200_0104)], 0);
+    debugger.resume(&nds);
+    debugger.run(&mut nds, FRAME_CYCLES);
+    assert!(debugger.paused().is_none(), "a trace never stops the console");
+    let t = debugger.trace(id).unwrap();
+    let seen: Vec<_> =
+        t.records.iter().map(|r| (r.pc, r.access.unwrap().write, r.access.unwrap().size)).collect();
+    assert_eq!(seen, [(0x0200_0000, false, 2), (0x0200_0004, true, 4), (0x0200_0008, true, 1)]);
+    assert_eq!(debugger.stop_trace(id), Some(3));
+
+    // An execution trace counts the loop at the end.
+    let id = debugger.start_trace(
+        TraceKind::Execution,
+        &[Cpu::Arm9],
+        vec![(0x0200_0000, 0x0200_0010)],
+        0,
+    );
+    debugger.run(&mut nds, FRAME_CYCLES);
+    let t = debugger.trace(id).unwrap();
+    assert!(t.coverage[&(Cpu::Arm9, 0x0200_000C)] > 100);
+    assert!(t.records.iter().all(|r| r.cpu == Cpu::Arm9 && r.access.is_none()));
 }
