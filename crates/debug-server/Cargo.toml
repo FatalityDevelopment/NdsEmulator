@@ -12,6 +12,7 @@ nds-cart = { path = "../cart" }
 nds-debug = { path = "../debug" }
 nds-system = { path = "../system" }
 prost = "0.14"
+regex = "1"
 tonic = "0.14"
 tonic-prost = "0.14"
 tokio = { version = "1", features = ["rt", "macros", "net", "sync", "time"] }

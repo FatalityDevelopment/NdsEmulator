@@ -410,6 +410,73 @@ fn disassemble_bytes(cpu: Cpu, address: u32, thumb: bool, data: &[u8]) -> Vec<In
     out
 }
 
+/// The most bytes one code search covers.
+const MAX_CODE_SEARCH: u64 = 64 << 20;
+
+/// What a code search looks for in each instruction's line.
+#[derive(Debug, Clone)]
+enum CodePattern {
+    /// Text anywhere in the line, ignoring case.
+    Text(String),
+    Regex(regex::Regex),
+    /// Nothing: only branch targets match.
+    None,
+}
+
+impl CodePattern {
+    fn new(pattern: &str, regex: bool) -> Result<Self, String> {
+        Ok(match (pattern.is_empty(), regex) {
+            (true, _) => Self::None,
+            (false, true) => Self::Regex(
+                regex::RegexBuilder::new(pattern)
+                    .case_insensitive(true)
+                    .build()
+                    .map_err(|e| e.to_string())?,
+            ),
+            (false, false) => Self::Text(pattern.to_lowercase()),
+        })
+    }
+
+    fn matches(&self, line: &str) -> bool {
+        match self {
+            Self::Text(t) => line.to_lowercase().contains(t.as_str()),
+            Self::Regex(r) => r.is_match(line),
+            Self::None => false,
+        }
+    }
+}
+
+/// The addresses of instructions in `data` (read from `start`) whose line
+/// (`"<address> <mnemonic> <operands>"`) matches `pattern`, or whose branch
+/// target is in one of `targets`; at most `limit`, ascending, and whether
+/// more matched. DS code mixes ARM and Thumb, so the range is decoded both
+/// ways (ARM on words, Thumb on halfwords) and either may match.
+fn search_code(
+    cpu: Cpu,
+    start: u32,
+    data: &[u8],
+    pattern: &CodePattern,
+    targets: &[std::ops::Range<u64>],
+    limit: usize,
+) -> (Vec<u64>, bool) {
+    let mut found = Vec::new();
+    for thumb in [false, true] {
+        for i in disassemble_bytes(cpu, start, thumb, data) {
+            let line = format!("{:08x} {} {}", i.address, i.mnemonic, i.operands);
+            let hit = pattern.matches(line.trim_end())
+                || i.target.is_some_and(|t| targets.iter().any(|r| r.contains(&u64::from(t))));
+            if hit {
+                found.push(u64::from(i.address));
+            }
+        }
+    }
+    found.sort_unstable();
+    found.dedup();
+    let truncated = found.len() > limit;
+    found.truncate(limit);
+    (found, truncated)
+}
+
 #[tonic::async_trait]
 impl Code for Cdp {
     async fn disassemble(
@@ -488,8 +555,39 @@ impl Code for Cdp {
         Err(Status::unimplemented("there is no assembler yet"))
     }
 
-    async fn search(&self, _: Request<cdp::CodeSearchRequest>) -> Reply<cdp::CodeSearchReply> {
-        Err(Status::unimplemented("code search is not available yet"))
+    async fn search(
+        &self,
+        request: Request<cdp::CodeSearchRequest>,
+    ) -> Reply<cdp::CodeSearchReply> {
+        let r = request.into_inner();
+        let cpu = cpu(&r.cpu)?;
+        let range = r.range.ok_or_else(|| Status::invalid_argument("no range given"))?;
+        if range.length > MAX_CODE_SEARCH {
+            return Err(Status::invalid_argument(format!(
+                "{:#x} bytes is more than one code search covers",
+                range.length
+            )));
+        }
+        let pattern = CodePattern::new(&r.pattern, r.regex).map_err(Status::invalid_argument)?;
+        let targets: Vec<std::ops::Range<u64>> =
+            r.targets.iter().map(|t| t.address..t.address.saturating_add(t.length)).collect();
+        let limit = if r.limit == 0 { 10_000 } else { r.limit as usize };
+        let start = if range.space.is_empty() || range.space == cpu.id() {
+            u32::try_from(range.address)
+                .map_err(|_| Status::invalid_argument("DS addresses are 32-bit"))?
+        } else {
+            bus_address(Some(cpu), &cdp::Address { space: range.space, address: range.address })?
+        };
+        let length = range.length as usize;
+        let (addresses, truncated) = self
+            .host
+            .call(move |m| {
+                let bus = space::find(cpu.id()).expect("each CPU has a bus space");
+                let (data, _) = space::read(&mut m.nds, bus, u64::from(start), length, true);
+                search_code(cpu, start, &data, &pattern, &targets, limit)
+            })
+            .await?;
+        Ok(Response::new(cdp::CodeSearchReply { addresses, truncated }))
     }
 }
 
@@ -526,5 +624,25 @@ mod tests {
         let thumb = disassemble_bytes(Cpu::Arm9, 0x100, true, &[1, 0x20, 0x01, 0xF0]);
         // A BL prefix without its suffix shows as a halfword of its own.
         assert_eq!(thumb.iter().map(Instruction::size).collect::<Vec<_>>(), [2, 2]);
+    }
+
+    #[test]
+    fn code_search_finds_calls_and_text() {
+        // bl 0x02000010; mov r0, r0; bx lr
+        let words: [u32; 3] = [0xEB00_0002, 0xE1A0_0000, 0xE12F_FF1E];
+        let data: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let call = 0x0200_0010..0x0200_0014;
+        let calls = std::slice::from_ref(&call);
+        let (found, more) =
+            search_code(Cpu::Arm9, 0x0200_0000, &data, &CodePattern::None, calls, 10);
+        assert_eq!((found, more), (vec![0x0200_0000], false));
+        let bx = CodePattern::new("bx lr", false).unwrap();
+        let (found, _) = search_code(Cpu::Arm9, 0x0200_0000, &data, &bx, &[], 10);
+        assert!(found.contains(&0x0200_0008), "{found:x?}");
+        let any = CodePattern::new("^0200000", true).unwrap();
+        let (found, more) = search_code(Cpu::Arm9, 0x0200_0000, &data, &any, &[], 2);
+        assert_eq!(found.len(), 2);
+        assert!(more);
+        assert!(CodePattern::new("(", true).is_err());
     }
 }

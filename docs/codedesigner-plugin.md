@@ -88,16 +88,19 @@ pack lists it as an emulator.
   `nds_search_start`, `nds_search_next`, `nds_search_undo`,
   `nds_search_results`, `nds_find_pointers`, `nds_snapshot`,
   `nds_snapshots`, `nds_snapshot_diff`, `nds_drop_snapshot`,
-  `nds_save_state`, `nds_load_state`, `nds_states`,
+  `nds_save_state`, `nds_load_state`, `nds_states`, `nds_search_code`
+  (text or calls into an address, ARM and Thumb), `nds_trace_start`,
+  `nds_trace_stop`, `nds_trace_records`, `nds_cheats`, `nds_add_cheat`,
+  `nds_remove_cheat`, `nds_enable_cheat`,
   `nds_screenshot` (PNG), `nds_press` and `nds_touch`; `nds_step` steps
   into, over or out.
-  `--readonly` leaves out the five that change the game.
+  `--readonly` leaves out the eight that change the game.
 
 Capabilities claimed in `Describe`: `breakpoints.exec`,
 `breakpoints.memory`, `breakpoints.condition`, `breakpoints.log`,
 `execution.step-over`, `execution.step-out`, `execution.run-to`,
 `execution.frame-advance`, `execution.reset`, `memory.peek`,
-`code.disassemble`, `call-stack`, `search`, `snapshots`,
+`code.disassemble`, `code.search`, `call-stack`, `search`, `snapshots`,
 `snapshots.history`, `input.inject`, `media.audio`, `media.frames.png`,
 `storage.create`, `state.save`, `state.load`. `Media.Audio` streams the sound as one chunk per frame
 (16-bit stereo, 32728 Hz).

@@ -24,12 +24,13 @@ use base64::Engine;
 use nds_debug_server::{
     MAX_MESSAGE_BYTES,
     proto::{
-        self as cdp, breakpoints_client::BreakpointsClient, code_client::CodeClient, event,
-        execution_client::ExecutionClient, input_client::InputClient, media_client::MediaClient,
-        memory_client::MemoryClient, registers_client::RegistersClient,
-        search_client::SearchClient, session_client::SessionClient,
-        snapshots_client::SnapshotsClient, state_client::StateClient, target_client::TargetClient,
-        threads_client::ThreadsClient,
+        self as cdp, breakpoints_client::BreakpointsClient, cheats_client::CheatsClient,
+        code_client::CodeClient, event, execution_client::ExecutionClient,
+        input_client::InputClient, media_client::MediaClient, memory_client::MemoryClient,
+        registers_client::RegistersClient, search_client::SearchClient,
+        session_client::SessionClient, snapshots_client::SnapshotsClient,
+        state_client::StateClient, target_client::TargetClient, threads_client::ThreadsClient,
+        trace_client::TraceClient,
     },
 };
 use rmcp::{
@@ -50,8 +51,16 @@ const MAX_LINES: u32 = 512;
 /// How long tools that run the console wait for it to stop by default.
 const DEFAULT_WAIT_MS: u64 = 5000;
 /// Tools left out with `readonly`.
-const WRITE_TOOLS: [&str; 5] =
-    ["nds_write_memory", "nds_set_register", "nds_press", "nds_touch", "nds_load_state"];
+const WRITE_TOOLS: [&str; 8] = [
+    "nds_write_memory",
+    "nds_set_register",
+    "nds_press",
+    "nds_touch",
+    "nds_load_state",
+    "nds_add_cheat",
+    "nds_remove_cheat",
+    "nds_enable_cheat",
+];
 /// The registers `nds_registers` shows, in order.
 const REGISTERS: [&str; 16] = [
     "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "sp", "lr",
@@ -580,6 +589,82 @@ impl StateArgs {
             (None, path) => Ok((None, path)),
         }
     }
+}
+
+/// `nds_search_code`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CodeSearchArgs {
+    /// Text to find in each instruction's line (`<address> <mnemonic>
+    /// <operands>`), ignoring case: `bl 0x02012345`, `ldr r0, [r4, #0x20]`.
+    /// Empty to find only calls and branches to `to`.
+    pub pattern: Option<String>,
+    /// The pattern is a regular expression.
+    pub regex: Option<bool>,
+    /// Calls and branches into this address count as matches too (who
+    /// calls this function?).
+    pub to: Option<String>,
+    /// The CPU whose code it is: `arm9` (default) or `arm7`.
+    pub cpu: Option<String>,
+    /// Where to start (default 0x02000000, main RAM).
+    pub address: Option<String>,
+    /// Bytes to search (default 4 MiB, at most 64 MiB).
+    pub length: Option<String>,
+    /// Most matches (default 100).
+    pub limit: Option<u32>,
+}
+
+/// `nds_trace_start`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TraceArgs {
+    /// `access` (the instructions reading or writing the range) or
+    /// `execution` (every instruction run in the range; all when no
+    /// range).
+    pub kind: String,
+    /// Start of the range (a bus address of the CPU).
+    pub address: Option<String>,
+    /// Bytes (default 4).
+    pub length: Option<u64>,
+    /// `arm9` (default) or `arm7`.
+    pub cpu: Option<String>,
+    /// Most records (default 1000).
+    pub limit: Option<u64>,
+}
+
+/// `nds_trace_stop` and `nds_trace_records`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TraceIdArgs {
+    /// The trace's id.
+    pub id: String,
+    /// For records: the first to show (default 0).
+    pub offset: Option<u64>,
+    /// For records: how many (default 50).
+    pub limit: Option<u64>,
+}
+
+/// `nds_add_cheat`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CheatArgs {
+    /// Its name (adding one with a name in use replaces it).
+    pub name: String,
+    /// The code: Action Replay DS lines `XXXXXXXX YYYYYYYY` (0/1/2 write
+    /// 32/16/8 bits of Y at X, 3-A tests that open a block closed by D0,
+    /// B and D3 set the offset, C0 loops, D4-DB the data register, E
+    /// writes bytes, F copies). Other lines are notes.
+    pub code: String,
+    /// `nds-ar` (default) or `nds-raw` (CodeBreaker's plain writes and
+    /// tests).
+    pub format: Option<String>,
+    /// Run it from now on (default true).
+    pub enabled: Option<bool>,
+}
+
+/// `nds_remove_cheat` and `nds_enable_cheat`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CheatIdArgs {
+    /// The cheat's id (its name).
+    pub id: String,
+    /// For `nds_enable_cheat`: on (default) or off.
+    pub enabled: Option<bool>,
 }
 
 // ── Tools ───────────────────────────────────────────────────────────────
@@ -1198,6 +1283,172 @@ impl NdsTools {
             return ok("released");
         }
         ok(format!("holding {} for {frames} frames", args.buttons.join("+")))
+    }
+
+    #[tool(description = "Find instructions in a CPU's code by text or regular expression, \
+        matched against `<address> <mnemonic> <operands>` lines (`bl 0x0201`, `ldr r0, \
+        \\[r4, #0x20\\]`), and calls and branches into `to` (who calls this function?). DS code \
+        mixes ARM and Thumb, so both are searched. Returns the addresses.")]
+    async fn nds_search_code(&self, Parameters(args): Parameters<CodeSearchArgs>) -> ToolResult {
+        let cpu = tri!(self, text::cpu(args.cpu.as_deref()));
+        let number = |text: Option<&String>, default| text.map_or(Ok(default), |t| text::number(t));
+        let range = cdp::AddressRange {
+            space: cpu.into(),
+            address: tri!(self, number(args.address.as_ref(), 0x0200_0000)),
+            length: tri!(self, number(args.length.as_ref(), 4 << 20)),
+        };
+        let targets = match &args.to {
+            Some(to) => vec![cdp::AddressRange {
+                space: cpu.into(),
+                address: u64::from(tri!(self, text::address(to))),
+                length: 2,
+            }],
+            None => Vec::new(),
+        };
+        let pattern = args.pattern.unwrap_or_default();
+        if pattern.is_empty() && targets.is_empty() {
+            return fail("give a pattern, or `to` for calls and branches into an address");
+        }
+        let request = cdp::CodeSearchRequest {
+            cpu: cpu.into(),
+            range: Some(range),
+            pattern,
+            regex: args.regex.unwrap_or(false),
+            targets,
+            limit: args.limit.unwrap_or(100),
+        };
+        let reply =
+            tri!(self, CodeClient::new(self.channel.clone()).search(request).await).into_inner();
+        if reply.addresses.is_empty() {
+            return ok("no matches");
+        }
+        let mut lines: Vec<String> = reply.addresses.iter().map(|a| format!("{a:08x}")).collect();
+        if reply.truncated {
+            lines.push("(more: raise limit or narrow the range)".into());
+        }
+        ok(lines.join("\n"))
+    }
+
+    #[tool(description = "Start a trace, recorded without pausing: `access` records each \
+        instruction that reads or writes a range (what touches this value?); `execution` \
+        records each instruction run in a range. Stop it when done. Returns its id.")]
+    async fn nds_trace_start(&self, Parameters(args): Parameters<TraceArgs>) -> ToolResult {
+        let kind = match args.kind.as_str() {
+            "access" => cdp::TraceKind::Access,
+            "execution" => cdp::TraceKind::Execution,
+            other => return fail(format!("kind is access or execution, not `{other}`")),
+        };
+        let cpu = tri!(self, text::cpu(args.cpu.as_deref()));
+        let ranges = match &args.address {
+            Some(a) => vec![cdp::AddressRange {
+                space: cpu.into(),
+                address: u64::from(tri!(self, text::address(a))),
+                length: args.length.unwrap_or(4),
+            }],
+            None => Vec::new(),
+        };
+        let request = cdp::StartTraceRequest {
+            kind: kind.into(),
+            cpus: vec![cpu.into()],
+            ranges,
+            limit: args.limit.unwrap_or(1000),
+        };
+        let reply =
+            tri!(self, TraceClient::new(self.channel.clone()).start(request).await).into_inner();
+        ok(format!("trace {} started", reply.id))
+    }
+
+    #[tool(description = "Stop a trace; says how many records it kept.")]
+    async fn nds_trace_stop(&self, Parameters(args): Parameters<TraceIdArgs>) -> ToolResult {
+        let request = cdp::StopTraceRequest { id: args.id.clone() };
+        let reply =
+            tri!(self, TraceClient::new(self.channel.clone()).stop(request).await).into_inner();
+        ok(format!("trace {} stopped: {} records", args.id, reply.records))
+    }
+
+    #[tool(description = "A trace's records: each instruction (and for access traces the \
+        address, value and whether it wrote).")]
+    async fn nds_trace_records(&self, Parameters(args): Parameters<TraceIdArgs>) -> ToolResult {
+        let request = cdp::TraceRecordsRequest {
+            id: args.id,
+            offset: args.offset.unwrap_or(0),
+            limit: args.limit.unwrap_or(50),
+        };
+        let mut stream =
+            tri!(self, TraceClient::new(self.channel.clone()).records(request).await).into_inner();
+        let mut lines = Vec::new();
+        while let Some(record) = stream.next().await {
+            let r = tri!(self, record);
+            let access = r.access.map_or_else(String::new, |a| {
+                format!(
+                    "  {} {:08x} = {:x}",
+                    if a.write { "write" } else { "read" },
+                    a.address.map_or(0, |x| x.address),
+                    a.value.and_then(|v| v.u64).unwrap_or_default()
+                )
+            });
+            lines.push(format!("#{} frame {} {} pc {:08x}{access}", r.index, r.frame, r.cpu, r.pc));
+        }
+        ok(if lines.is_empty() { "no records".into() } else { lines.join("\n") })
+    }
+
+    #[tool(description = "Add (or replace, by name) a cheat the emulator runs every frame on the \
+        ARM9's bus: Action Replay DS codes (nds-ar, the default) or CodeBreaker's raw codes \
+        (nds-raw).")]
+    async fn nds_add_cheat(&self, Parameters(args): Parameters<CheatArgs>) -> ToolResult {
+        let request = cdp::AddCheatRequest {
+            cheat: Some(cdp::Cheat {
+                name: args.name.clone(),
+                format: args.format.unwrap_or_else(|| "nds-ar".into()),
+                code: args.code,
+                enabled: args.enabled.unwrap_or(true),
+                ..Default::default()
+            }),
+        };
+        let reply =
+            tri!(self, CheatsClient::new(self.channel.clone()).add(request).await).into_inner();
+        if !reply.errors.is_empty() {
+            let mut errors: Vec<_> = reply.errors.into_iter().collect();
+            errors.sort();
+            let lines: Vec<String> =
+                errors.iter().map(|(line, e)| format!("line {line}: {e}")).collect();
+            return fail(lines.join("\n"));
+        }
+        ok(format!("cheat {:?} added", args.name))
+    }
+
+    #[tool(description = "The cheats: id, whether on, and the code.")]
+    async fn nds_cheats(&self) -> ToolResult {
+        let request = cdp::ListCheatsRequest {};
+        let cheats = tri!(self, CheatsClient::new(self.channel.clone()).list(request).await)
+            .into_inner()
+            .cheats;
+        if cheats.is_empty() {
+            return ok("no cheats");
+        }
+        let lines: Vec<String> = cheats
+            .iter()
+            .map(|c| {
+                let on = if c.enabled { "on" } else { "off" };
+                format!("{} ({on}, {}):\n{}", c.id, c.format, c.code)
+            })
+            .collect();
+        ok(lines.join("\n\n"))
+    }
+
+    #[tool(description = "Remove a cheat by id.")]
+    async fn nds_remove_cheat(&self, Parameters(args): Parameters<CheatIdArgs>) -> ToolResult {
+        let request = cdp::RemoveCheatRequest { id: args.id.clone() };
+        tri!(self, CheatsClient::new(self.channel.clone()).remove(request).await);
+        ok(format!("removed cheat {:?}", args.id))
+    }
+
+    #[tool(description = "Turn a cheat on (default) or off.")]
+    async fn nds_enable_cheat(&self, Parameters(args): Parameters<CheatIdArgs>) -> ToolResult {
+        let enabled = args.enabled.unwrap_or(true);
+        let request = cdp::SetCheatEnabledRequest { id: args.id.clone(), enabled };
+        tri!(self, CheatsClient::new(self.channel.clone()).set_enabled(request).await);
+        ok(format!("cheat {:?} {}", args.id, if enabled { "on" } else { "off" }))
     }
 
     #[tool(description = "Touch the bottom screen at a pixel with the stylus for some frames \
