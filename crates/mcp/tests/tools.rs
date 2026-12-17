@@ -162,8 +162,16 @@ async fn screenshots_input_and_readonly() {
     let names: Vec<String> =
         client.list_all_tools().await.unwrap().into_iter().map(|t| t.name.into_owned()).collect();
     assert!(names.iter().any(|n| n == "nds_read_memory"));
-    for name in ["nds_write_memory", "nds_set_register", "nds_press", "nds_touch", "nds_load_state"]
-    {
+    for name in [
+        "nds_write_memory",
+        "nds_set_register",
+        "nds_press",
+        "nds_touch",
+        "nds_load_state",
+        "nds_add_cheat",
+        "nds_remove_cheat",
+        "nds_enable_cheat",
+    ] {
         assert!(!names.iter().any(|n| n == name), "{name} left out");
     }
 
@@ -270,4 +278,51 @@ async fn searches_and_snapshots() {
     assert!(error && text.contains("empty"), "{text}");
     let (text, error) = call(&client, "nds_save_state", json!({ "slot": 1, "path": "x" })).await;
     assert!(error && text.contains("not both"), "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cheats_code_search_and_traces() {
+    let emulator = Emulator::start();
+    let client = client(&emulator.addr, false).await;
+
+    // A cheat that writes a word every frame.
+    let cheat = json!({ "name": "lives", "code": "Lives\n023F0080 00000063" });
+    let (text, error) = call(&client, "nds_add_cheat", cheat).await;
+    assert!(!error && text == "cheat \"lives\" added", "{text}");
+    call(&client, "nds_frame_advance", json!({})).await;
+    let (dump, _) =
+        call(&client, "nds_read_memory", json!({ "address": "0x023F0080", "length": 4 })).await;
+    assert!(dump.contains("63 00 00 00"), "{dump}");
+    let (cheats, _) = call(&client, "nds_cheats", json!({})).await;
+    assert!(cheats.starts_with("lives (on, nds-ar):"), "{cheats}");
+    let (text, _) =
+        call(&client, "nds_enable_cheat", json!({ "id": "lives", "enabled": false })).await;
+    assert_eq!(text, "cheat \"lives\" off");
+    let (text, _) = call(&client, "nds_remove_cheat", json!({ "id": "lives" })).await;
+    assert_eq!(text, "removed cheat \"lives\"");
+    let (text, _) = call(&client, "nds_cheats", json!({})).await;
+    assert_eq!(text, "no cheats");
+
+    // Who calls 0x023F1010: a bl written at 0x023F1000.
+    let bl = json!({ "address": "0x023F1000", "hex": "02 00 00 eb" });
+    let (_, error) = call(&client, "nds_write_memory", bl).await;
+    assert!(!error);
+    let search = json!({ "to": "0x023F1010", "address": "0x023F1000", "length": "0x20" });
+    let (text, error) = call(&client, "nds_search_code", search).await;
+    assert!(!error && text.lines().next() == Some("023f1000"), "{text}");
+    let (text, error) = call(&client, "nds_search_code", json!({})).await;
+    assert!(error && text.contains("pattern"), "{text}");
+
+    // An execution trace of a few instructions.
+    let trace = json!({ "kind": "execution", "limit": 5 });
+    let (text, error) = call(&client, "nds_trace_start", trace).await;
+    assert!(!error, "{text}");
+    let id = text.split_whitespace().nth(1).unwrap().to_string();
+    call(&client, "nds_frame_advance", json!({})).await;
+    let (text, _) = call(&client, "nds_trace_stop", json!({ "id": id })).await;
+    assert!(text.ends_with("5 records"), "{text}");
+    let (records, _) = call(&client, "nds_trace_records", json!({ "id": id, "limit": 2 })).await;
+    assert!(records.starts_with("#0 frame") && records.contains("arm9 pc"), "{records}");
+    let (text, error) = call(&client, "nds_trace_start", json!({ "kind": "both" })).await;
+    assert!(error && text.contains("access or execution"), "{text}");
 }
