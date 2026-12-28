@@ -1,15 +1,28 @@
-# NdsEmulator
+<p align="center">
+  <a href="https://github.com/FatalityDevelopment/CodeDesignerStudio"><img src="https://raw.githubusercontent.com/FatalityDevelopment/CodeDesignerStudio/main/docs/images/welcome.webp" alt="Code Designer Studio, the workbench that runs and debugs NdsEmulator" width="900"></a>
+</p>
 
-A Nintendo DS emulator written in Rust.
+<h1 align="center">NdsEmulator</h1>
+
+<p align="center">
+  A Nintendo DS emulator written in Rust.
+</p>
+
+<p align="center">
+  <a href="#status">Status</a> ·
+  <a href="#building">Building</a> ·
+  <a href="#usage">Usage</a> ·
+  <a href="#code-designer-studio">Code Designer Studio</a> ·
+  <a href="docs/roadmap.md">Roadmap</a>
+</p>
+
+*[Code Designer Studio](https://github.com/FatalityDevelopment/CodeDesignerStudio), the workbench that runs and debugs this emulator.*
 
 ## Status
 
-Early: the workspace, its rules and tooling are in place, cartridge images
-can be read, the ARM CPU core runs ARM and Thumb code, and the console
-direct-boots a cartridge with its memory maps, core devices and HLE BIOS. See
-[docs/roadmap.md](docs/roadmap.md) for what is done and what is next, and
-[docs/architecture.md](docs/architecture.md) for how the crates map onto the
-hardware.
+It boots games directly, with no BIOS or firmware, and draws, plays sound and saves. It has no window of its own: play
+in Code Designer Studio. [docs/roadmap.md](docs/roadmap.md) has what is done and what is next, and
+[docs/architecture.md](docs/architecture.md) how the crates map onto the hardware.
 
 | Component | State |
 |---|---|
@@ -20,11 +33,13 @@ hardware.
 | 2D video | VRAM banking; both engines: every BG mode, sprites, windows, blending, master brightness |
 | Sound | 16 channels (PCM8/16, IMA-ADPCM, PSG, noise), mixer, capture; `nds run --wav`, streamed by the debug server |
 | 3D video | Geometry engine (matrices, lighting, clipping, tests, GXFIFO and its DMA) and a software renderer (every texture format, blending modes, translucency, edge marking, fog) on engine A's BG0 |
-| Everything else | Planned |
+| Saves and settings | EEPROM, FLASH and FRAM saves, found by themselves; the touch screen, firmware settings and clock |
+| Tools | Save states, a debug server, an MCP server for AI assistants, and the Code Designer Script compiler |
+| Not there yet | Wireless play, encrypted cartridges, display capture, a window |
 
 ## Building
 
-Requires a stable Rust toolchain (1.85+).
+You need [Rust](https://rustup.rs), a current stable version.
 
 ```sh
 cargo build --release
@@ -40,6 +55,7 @@ nds disasm <game.nds> [--arm7] [--thumb] [--count N]
 nds run <game.nds> [--frames N] [--screenshot out.png]
                                  # direct-boot and run N frames headless, print
                                  # both CPUs' registers, save both screens
+nds run <game.nds> --wav out.wav # record the sound
 nds mcp --port-file port.json [--readonly]
                                  # debugger tools for AI assistants (MCP, stdio)
 nds bench [--frames N]           # CPU speed: a fixed loop on both CPUs, in MIPS
